@@ -4,9 +4,10 @@ export function FormatView() {
       <div className="format-box open">
         <div className="format-body" style={{ display: "block", border: "none", padding: 0 }}>
           <p style={{ color: "var(--ink)", fontSize: "var(--font-body)", fontWeight: 600, marginTop: 0 }}>
-            支持文件
+            支持文件 / 文本
           </p>
           <p>TXT / Markdown / Word(.docx) / PDF / JSON。Word 与 PDF 需在联网时首次加载解析组件（TXT/MD/JSON 始终可用）。</p>
+          <p>也可在首页点「输入文本」直接粘贴，文本格式与下方的 TXT / Markdown 写法一致。</p>
 
           <p style={{ color: "var(--ink)", fontSize: "var(--font-body)", fontWeight: 600 }}>
             文本写法（每题之间空一行）

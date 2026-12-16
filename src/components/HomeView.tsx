@@ -6,12 +6,21 @@ interface HomeViewProps {
   banks: Bank[];
   progress: Progress | null;
   onImport: () => void;
+  onTextImport: () => void;
   onOpenBank: (id: string) => void;
   onOpenMore: (id: string, anchor: HTMLElement) => void;
   onResume: () => void;
 }
 
-export function HomeView({ banks, progress, onImport, onOpenBank, onOpenMore, onResume }: HomeViewProps) {
+export function HomeView({
+  banks,
+  progress,
+  onImport,
+  onTextImport,
+  onOpenBank,
+  onOpenMore,
+  onResume
+}: HomeViewProps) {
   const activeProgress = progress && banks.some((bank) => bank.id === progress.bankId) ? progress : null;
 
   return (
@@ -48,6 +57,15 @@ export function HomeView({ banks, progress, onImport, onOpenBank, onOpenMore, on
         <button type="button" className="primary-btn" id="impBtn" onClick={onImport}>
           ＋ 导入题目
         </button>
+        <button
+          type="button"
+          className="ghost-btn"
+          id="textImportBtn"
+          style={{ marginTop: 10 }}
+          onClick={onTextImport}
+        >
+          输入文本
+        </button>
         <div className="hint" style={{ marginTop: 10 }}>
           支持 TXT / Markdown / Word / PDF / JSON · 格式见「格式说明」
         </div>
@@ -58,7 +76,7 @@ export function HomeView({ banks, progress, onImport, onOpenBank, onOpenMore, on
       </div>
 
       {!banks.length ? (
-        <div className="empty">还没有题库，点上方「导入题目」开始</div>
+        <div className="empty">还没有题库，点上方「导入题目」或「输入文本」开始</div>
       ) : (
         <div className="bank-list">
           {banks.map((bank) => {

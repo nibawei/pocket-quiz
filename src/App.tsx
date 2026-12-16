@@ -4,6 +4,7 @@ import type { Bank, ImportDraft, Mistake, Progress, Question, QuizState, Tab, Th
 import { Sidebar } from "./components/Sidebar";
 import { HomeView } from "./components/HomeView";
 import { ImportReview } from "./components/ImportReview";
+import { TextImport } from "./components/TextImport";
 import { QuizView } from "./components/QuizView";
 import { ResultView } from "./components/ResultView";
 import { MistakeBook } from "./components/MistakeBook";
@@ -47,6 +48,7 @@ export default function App() {
   const [theme, setTheme] = useState<Theme>("light");
   const [quiz, setQuiz] = useState<QuizState | null>(null);
   const [importDraft, setImportDraft] = useState<ImportDraft | null>(null);
+  const [textImportOpen, setTextImportOpen] = useState(false);
   const [editingMistakeId, setEditingMistakeId] = useState<string | null>(null);
   const [menu, setMenu] = useState<BankMenuState | null>(null);
   const [toastText, setToastText] = useState("");
@@ -105,6 +107,7 @@ export default function App() {
     setTab("home");
     setMenu(null);
     setImportDraft(null);
+    setTextImportOpen(false);
     setEditingMistakeId(null);
   }
 
@@ -152,6 +155,7 @@ export default function App() {
     setMenu(null);
     setEditingMistakeId(null);
     setImportDraft(null);
+    setTextImportOpen(false);
     setTab(nextTab);
   }
 
@@ -250,6 +254,31 @@ export default function App() {
     fileInputRef.current?.click();
   }
 
+  function handleOpenTextImport(): void {
+    setTab("home");
+    setMenu(null);
+    setImportDraft(null);
+    setTextImportOpen(true);
+  }
+
+  function handleCancelTextImport(): void {
+    setTextImportOpen(false);
+  }
+
+  function handleParseTextInput(rawText: string): void {
+    if (!rawText.trim()) {
+      showToast("请输入题目文本");
+      return;
+    }
+    const questions = parseText(rawText);
+    if (!questions.length) {
+      showToast("没识别到题目，请按格式检查文本");
+      return;
+    }
+    setTextImportOpen(false);
+    setImportDraft({ questions, title: "我的题库" });
+  }
+
   async function handleImportFile(event: ChangeEvent<HTMLInputElement>): Promise<void> {
     const file = event.target.files && event.target.files[0];
     event.target.value = "";
@@ -297,6 +326,7 @@ export default function App() {
     }
 
     setTab("home");
+    setTextImportOpen(false);
     setImportDraft({ questions, title: title || "我的题库" });
   }
 
@@ -458,12 +488,15 @@ export default function App() {
         );
     } else if (importDraft) {
       page = <ImportReview draft={importDraft} onCancel={handleCancelImport} onSave={handleSaveImport} />;
+    } else if (textImportOpen) {
+      page = <TextImport onCancel={handleCancelTextImport} onParse={handleParseTextInput} />;
     } else {
       page = (
         <HomeView
           banks={banks}
           progress={progress}
           onImport={handleImportClick}
+          onTextImport={handleOpenTextImport}
           onOpenBank={startQuiz}
           onOpenMore={handleOpenMenu}
           onResume={handleResumeBank}
