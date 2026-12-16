@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeQ, parseJsonQuestions, parseText } from "../src/lib/parser";
+import { looksLikeJsonImport, normalizeQ, parseJsonQuestions, parseText } from "../src/lib/parser";
 
 describe("parseText", () => {
   it("parses a numbered, typed multiple-choice question with options on one line", () => {
@@ -107,6 +107,19 @@ describe("parseText", () => {
 
   it("returns an empty list when no text is provided", () => {
     expect(parseText("\n\n")).toEqual([]);
+  });
+});
+
+describe("looksLikeJsonImport", () => {
+  it("recognizes JSON-looking object and array starts", () => {
+    expect(looksLikeJsonImport('{"questions": [')).toBe(true);
+    expect(looksLikeJsonImport('[{"type": "choice"')).toBe(true);
+    expect(looksLikeJsonImport("[")).toBe(false);
+  });
+
+  it("does not claim ordinary bracket-type text questions", () => {
+    expect(looksLikeJsonImport("[选择题] 方括号开头的普通题目")).toBe(false);
+    expect(looksLikeJsonImport("{x | x > 0} 是什么集合？")).toBe(false);
   });
 });
 

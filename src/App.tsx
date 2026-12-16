@@ -30,7 +30,7 @@ import {
   saveProgress
 } from "./lib/storage";
 import { extractDocx, extractPdf } from "./lib/extractors";
-import { parseJsonQuestions, parseText } from "./lib/parser";
+import { looksLikeJsonImport, parseJsonQuestions, parseText } from "./lib/parser";
 import { createMistake, isCorrect, toProgress } from "./lib/quiz";
 
 interface BankMenuState {
@@ -343,21 +343,23 @@ export default function App() {
       return;
     }
 
-    const looksLikeJson = input.startsWith("{") || input.startsWith("[");
-    let questions: Question[];
+    let questions: Question[] = [];
     let title = "我的题库";
-    if (looksLikeJson) {
+    let parsedJson = false;
+    if (input.startsWith("{") || input.startsWith("[")) {
       try {
         const parsed = parseJsonQuestions(input, title);
         questions = parsed.questions;
         title = parsed.title;
+        parsedJson = true;
       } catch {
-        showToast("JSON 解析失败");
-        return;
+        if (looksLikeJsonImport(input)) {
+          showToast("JSON 解析失败");
+          return;
+        }
       }
-    } else {
-      questions = parseText(rawText);
     }
+    if (!parsedJson) questions = parseText(rawText);
 
     if (!questions.length) {
       showToast("没识别到题目，请按格式检查文本");

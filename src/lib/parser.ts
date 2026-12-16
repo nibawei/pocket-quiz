@@ -27,6 +27,18 @@ export function normalizeQ(o: unknown): Question | null {
   };
 }
 
+export function looksLikeJsonImport(text: string): boolean {
+  if (text.startsWith("{")) {
+    const rest = text.slice(1).trimStart();
+    return rest.startsWith('"') || rest.startsWith("}");
+  }
+  if (text.startsWith("[")) {
+    const rest = text.slice(1).trimStart();
+    return rest.startsWith("{") || rest.startsWith("[") || rest.startsWith('"') || rest.startsWith("]");
+  }
+  return false;
+}
+
 export interface JsonQuestionImportResult {
   title: string;
   questions: Question[];
