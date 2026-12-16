@@ -1,0 +1,28 @@
+# 随身小测 · 网页版
+
+## Purpose
+
+React 19 + TypeScript + Vite 重构版。保留原单文件页面的界面与功能：支持导入 TXT / Markdown / Word(.docx) / PDF / JSON 题目，选择题自动判分，错题可一键收入错题本并导出 JSON，答题进度与题库保存在浏览器 `localStorage`（沿用 `webQuizBank` / `webMistakes` / `webSubjects` / `webQuizProgress`）。无需账号、后端或联网服务，生产构建仍输出单个 HTML 文件。
+
+## Run / Build Commands
+
+需要 Node.js 与 pnpm。
+
+```powershell
+pnpm install
+pnpm dev          # 开发服务器：http://localhost:5173
+pnpm test         # 单元测试
+pnpm typecheck    # TypeScript 检查
+pnpm build        # 生产构建
+pnpm preview      # 预览构建产物
+```
+
+也可直接静态托管构建目录，例如 `python -m http.server 8080 --directory dist`，然后访问 <http://localhost:8080/>。
+
+> Windows PowerShell 若提示禁止运行 `pnpm.ps1`，把命令中的 `pnpm` 换成 `pnpm.cmd` 即可。
+
+## Output Locations
+
+- `dist/index.html`：单文件生产构建，JS、CSS、JSZip、PDF.js 与 PDF Worker 均已内嵌，可部署到任意静态托管。
+- `src/`：React 组件、业务逻辑与从原页面迁移的样式。
+- `tests/`：解析、判分、错题生成与存储的单元测试。

@@ -1,0 +1,9 @@
+packages:
+  - "."
+
+# Keep dependencies flattened so native Windows junctions are not part of module resolution.
+nodeLinker: hoisted
+
+# pdfjs-dist declares canvas optionally for Node rendering; this app only runs in browsers.
+allowBuilds:
+  canvas: false
