@@ -36,7 +36,7 @@ A.$\\frac{1}{2}$  B.$4$  C.$5$  D.$6$
 
           <p style={{ color: "var(--ink)", fontSize: "var(--font-body)", fontWeight: 600 }}>JSON 写法</p>
           <pre>{`{"title":"第一章小测","questions":[
-  {"type":"choice","stem":"函数 $f(x)=x^2+1$，则 $f(2)$ 等于多少？","options":["A.$\\frac{1}{2}$","B.$4$","C.$5$","D.$6$"],"answer":"C","explain":"$f(2)=2^2+1=5$"},
+  {"type":"choice","stem":"函数 $f(x)=x^2+1$，则 $f(2)$ 等于多少？","options":["A.$\\\\frac{1}{2}$","B.$4$","C.$5$","D.$6$"],"answer":"C","explain":"$f(2)=2^2+1=5$"},
   {"type":"judge","stem":"题干","answer":"对"},
   {"type":"essay","stem":"题干","answer":"答案"}
 ]}`}</pre>

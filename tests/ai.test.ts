@@ -318,6 +318,8 @@ describe("AI prompt builders", () => {
     expect(prompt).toContain('"questions"');
     expect(prompt).toContain("函数 $f(x)=x^2+1$，则 $f(2)$ 等于多少？");
     expect(prompt).toContain('"explain":"$f(2)=2^2+1=5$"');
+    const example = JSON.parse(prompt.split("\n").pop() || "");
+    expect(example.questions[0].options[0]).toBe(String.raw`A.$\frac{1}{2}$`);
   });
 
   it("separates the answer from the explanation for mistake analysis", () => {
