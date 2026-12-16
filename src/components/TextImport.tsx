@@ -7,7 +7,7 @@ interface TextImportProps {
 
 const placeholder = [
   "1.[选择题] 函数 $f(x)=x^2+1$，则 $f(2)$ 等于多少？",
-  "A.$3$  B.$4$  C.$5$  D.$6$",
+  "A.$\\frac{1}{2}$  B.$4$  C.$5$  D.$6$",
   "答案：C",
   "解析：$f(2)=2^2+1=5$",
   "",

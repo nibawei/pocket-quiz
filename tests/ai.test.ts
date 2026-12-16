@@ -316,6 +316,8 @@ describe("AI prompt builders", () => {
     expect(prompt).toContain("困难");
     expect(prompt).toContain("侧重基础概念");
     expect(prompt).toContain('"questions"');
+    expect(prompt).toContain("函数 $f(x)=x^2+1$，则 $f(2)$ 等于多少？");
+    expect(prompt).toContain('"explain":"$f(2)=2^2+1=5$"');
   });
 
   it("separates the answer from the explanation for mistake analysis", () => {

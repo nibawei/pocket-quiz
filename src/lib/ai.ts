@@ -408,7 +408,7 @@ export function buildGeneratePrompt(options: AIGenerateOptions): string {
     "5. 题干不得泄露答案；不要生成重复题或只改数字的题。",
     "",
     "只返回：",
-    '{"title":"题库名称","questions":[{"type":"choice","stem":"题干","options":["A. ...","B. ..."],"answer":"B","explain":"解析"}]}'
+    '{"title":"题库名称","questions":[{"type":"choice","stem":"函数 $f(x)=x^2+1$，则 $f(2)$ 等于多少？","options":["A.$3$","B.$4$","C.$5$","D.$6$"],"answer":"C","explain":"$f(2)=2^2+1=5$"}]}'
   ].join("\n");
 }
 
