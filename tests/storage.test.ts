@@ -1,18 +1,21 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  AI_SETTINGS_KEY,
   BANK_KEY,
   MIS_KEY,
   PROG_KEY,
   SUB_KEY,
+  loadAISettings,
   loadBanks,
   loadMistakes,
   loadProgress,
   loadSubjects,
+  saveAISettings,
   saveBanks,
   saveMistakes,
   saveProgress
 } from "../src/lib/storage";
-import type { Bank, Progress } from "../src/types";
+import type { AISettings, Bank, Progress } from "../src/types";
 
 const memory = new Map<string, string>();
 const localStorageMock: Storage = {
@@ -63,6 +66,35 @@ describe("storage", () => {
     localStorage.setItem(MIS_KEY, JSON.stringify({}));
     expect(loadBanks()).toEqual([]);
     expect(loadMistakes()).toEqual([]);
+  });
+
+  it("persists AI settings and strips any extra secret fields", () => {
+    expect(loadAISettings()).toEqual({ baseUrl: "", model: "", autoAnalyzeMistakes: true });
+
+    const withSecret = {
+      baseUrl: " https://api.example.com/v1 ",
+      model: " test-model ",
+      autoAnalyzeMistakes: false,
+      apiKey: "must-not-be-saved"
+    } as AISettings & { apiKey: string };
+    saveAISettings(withSecret);
+
+    expect(loadAISettings()).toEqual({
+      baseUrl: "https://api.example.com/v1",
+      model: "test-model",
+      autoAnalyzeMistakes: false
+    });
+    const stored = localStorage.getItem(AI_SETTINGS_KEY) || "";
+    expect(stored).not.toContain("must-not-be-saved");
+    expect(stored).not.toContain("apiKey");
+  });
+
+  it("falls back to defaults when AI settings are malformed", () => {
+    localStorage.setItem(AI_SETTINGS_KEY, "{not json");
+    expect(loadAISettings()).toEqual({ baseUrl: "", model: "", autoAnalyzeMistakes: true });
+
+    localStorage.setItem(AI_SETTINGS_KEY, JSON.stringify({ baseUrl: 123, model: null, autoAnalyzeMistakes: "yes" }));
+    expect(loadAISettings()).toEqual({ baseUrl: "", model: "", autoAnalyzeMistakes: true });
   });
 
   it("removes progress when saving null and rejects progress without a bankId", () => {

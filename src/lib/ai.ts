@@ -1,0 +1,584 @@
+import type { AISettings, Mistake, Question, QuestionType } from "../types";
+import { loadApiKey } from "./aiSecrets";
+import { normalizeQ } from "./parser";
+
+export interface AIMessage {
+  role: "system" | "user";
+  content: string;
+}
+
+export type AIErrorCode = "config" | "auth" | "not-found" | "rate-limit" | "network" | "timeout" | "empty" | "parse" | "provider";
+
+export class AIRequestError extends Error {
+  code: AIErrorCode;
+  status?: number;
+
+  constructor(message: string, code: AIErrorCode, status?: number) {
+    super(message);
+    this.name = "AIRequestError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export type AIGeneratedQuestionType = Exclude<QuestionType, "fill">;
+export type AIDifficulty = "easy" | "medium" | "hard";
+
+export interface AIGenerateOptions {
+  topic: string;
+  count: number;
+  types: AIGeneratedQuestionType[];
+  difficulty: AIDifficulty;
+  instructions: string;
+}
+
+export interface AIQuestionResult {
+  title: string;
+  questions: Question[];
+  warning?: string;
+}
+
+const GENERATION_SYSTEM_PROMPT =
+  "你是一名严谨的中文题库命题老师。只输出一个合法 JSON 对象，不要输出 Markdown、代码围栏或任何额外说明。题目必须自洽，不编造题干未给出的条件；每题只能有一个明确正确答案；解析要简洁说明理由。题型只使用 choice、judge、essay。";
+const ANALYSIS_SYSTEM_PROMPT =
+  "你是耐心的中文学习辅导老师。只输出纯文本分析，不使用 Markdown 标记。分析要针对题目本身，不编造条件，优先说明考查点、正确思路和易错点。";
+const HINT_SYSTEM_PROMPT =
+  "你是采用苏格拉底式提问的中文辅导老师。只输出一条纯文本提示，不要使用 Markdown；不要直接说出正确答案、正确选项字母或最终结论。提示应引导学生自己思考关键概念或下一步，最多两句话、约 80 字以内，语气鼓励。";
+const TEST_SYSTEM_PROMPT = "你是连接测试助手，只回复 OK。";
+
+const DEFAULT_TIMEOUT_MS = 90_000;
+const DIFFICULTY_LABELS: Record<AIDifficulty, string> = {
+  easy: "简单",
+  medium: "中等",
+  hard: "困难"
+};
+const TYPE_LABELS: Record<AIGeneratedQuestionType, string> = {
+  choice: "选择题",
+  judge: "判断题",
+  essay: "解答题"
+};
+
+function fallbackLocation(): string {
+  return typeof window !== "undefined" && window.location ? window.location.href : "http://localhost/";
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  return ["localhost", "127.0.0.1", "[::1]", "::1"].includes(hostname.toLowerCase());
+}
+
+export function validateAIBaseUrl(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return "请填写 API Base URL";
+  let url: URL;
+  try {
+    url = new URL(trimmed, fallbackLocation());
+  } catch {
+    return "API Base URL 格式不正确";
+  }
+  if (url.username || url.password) return "API Base URL 不能包含用户名或密码";
+  if (url.search || url.hash) return "API Base URL 不能包含查询参数或片段";
+  if (url.protocol === "https:") return null;
+  if (url.protocol === "http:" && isLoopbackHost(url.hostname)) return null;
+  return "API Base URL 必须使用 HTTPS（本机回环地址可以使用 HTTP）";
+}
+
+export function isAISettingsComplete(settings: AISettings): boolean {
+  return settings.baseUrl.trim().length > 0 && settings.model.trim().length > 0 && validateAIBaseUrl(settings.baseUrl) === null;
+}
+
+export function buildChatEndpoint(baseUrl: string): string {
+  const normalized = baseUrl.trim().replace(/\/+$/, "");
+  return normalized.endsWith("/chat/completions") ? normalized : normalized + "/chat/completions";
+}
+
+function redactSecret(text: string, secret: string): string {
+  return secret ? text.split(secret).join("[redacted]") : text;
+}
+
+function parseJsonBody(text: string): unknown {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function providerErrorDetail(payload: unknown, rawText: string, secret: string): string {
+  let detail = "";
+  if (payload && typeof payload === "object") {
+    const error = (payload as { error?: unknown }).error;
+    if (typeof error === "string") detail = error;
+    else if (error && typeof error === "object" && typeof (error as { message?: unknown }).message === "string") {
+      detail = (error as { message: string }).message;
+    } else if (typeof (payload as { message?: unknown }).message === "string") {
+      detail = (payload as { message: string }).message;
+    }
+  }
+  if (!detail) detail = rawText;
+  return redactSecret(detail.replace(/\s+/g, " ").trim(), secret).slice(0, 300);
+}
+
+function errorForStatus(status: number, detail: string): AIRequestError {
+  if (status === 401 || status === 403) {
+    return new AIRequestError("API Key 无效或无权访问（HTTP " + status + "）", "auth", status);
+  }
+  if (status === 404) {
+    return new AIRequestError("API 地址不存在，或模型不可用（HTTP 404）", "not-found", status);
+  }
+  if (status === 429) {
+    return new AIRequestError("请求过于频繁或额度不足（HTTP 429）", "rate-limit", status);
+  }
+  if (status === 400) {
+    return new AIRequestError("AI 请求被拒绝（HTTP 400）" + (detail ? "：" + detail : ""), "provider", status);
+  }
+  if (status >= 500) {
+    return new AIRequestError("AI 服务暂时不可用（HTTP " + status + "）" + (detail ? "：" + detail : ""), "provider", status);
+  }
+  return new AIRequestError("AI 请求失败（HTTP " + status + "）" + (detail ? "：" + detail : ""), "provider", status);
+}
+
+function extractMessageContent(payload: unknown): string {
+  if (!payload || typeof payload !== "object") return "";
+  const choices = (payload as { choices?: unknown }).choices;
+  if (!Array.isArray(choices) || !choices.length) return "";
+  const message = (choices[0] as { message?: unknown }).message;
+  if (!message || typeof message !== "object") return "";
+  const content = (message as { content?: unknown }).content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : ""))
+      .join("");
+  }
+  return "";
+}
+
+interface RequestOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export async function requestCompletion(
+  settings: AISettings,
+  messages: AIMessage[],
+  apiKey: string,
+  options: RequestOptions = {}
+): Promise<string> {
+  const baseUrlError = validateAIBaseUrl(settings.baseUrl);
+  if (baseUrlError) throw new AIRequestError(baseUrlError, "config");
+  if (!settings.model.trim()) throw new AIRequestError("请填写模型名称", "config");
+  if (!apiKey.trim()) throw new AIRequestError("尚未配置 API Key", "config");
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const abortListener = () => controller.abort();
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort();
+    else options.signal.addEventListener("abort", abortListener, { once: true });
+  }
+
+  try {
+    const response = await fetch(buildChatEndpoint(settings.baseUrl), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + apiKey
+      },
+      body: JSON.stringify({
+        model: settings.model.trim(),
+        messages,
+        stream: false
+      }),
+      credentials: "omit",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+      cache: "no-store",
+      signal: controller.signal
+    });
+    const raw = await response.text();
+    const payload = parseJsonBody(raw);
+
+    if (!response.ok) {
+      throw errorForStatus(response.status, providerErrorDetail(payload, raw, apiKey));
+    }
+
+    const content = extractMessageContent(payload);
+    if (!content.trim()) throw new AIRequestError("AI 没有返回内容", "empty");
+    return content;
+  } catch (error) {
+    if (error instanceof AIRequestError) throw error;
+    if (options.signal?.aborted) throw error;
+    if (timedOut) throw new AIRequestError("请求超时，请稍后重试", "timeout");
+    throw new AIRequestError("无法连接 AI 接口，请检查 Base URL、网络或跨域（CORS）设置", "network");
+  } finally {
+    clearTimeout(timeoutId);
+    options.signal?.removeEventListener("abort", abortListener);
+  }
+}
+
+async function requireStoredApiKey(): Promise<string> {
+  const key = await loadApiKey();
+  if (!key) throw new AIRequestError("尚未配置 API Key", "config");
+  return key;
+}
+
+function findBalancedJson(text: string): string | null {
+  const starts = ["{", "["].map((opening) => text.indexOf(opening)).filter((index) => index >= 0);
+  if (!starts.length) return null;
+  const start = Math.min(...starts);
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+
+  for (let index = start; index < text.length; index++) {
+    const char = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      continue;
+    }
+    if (char === "{" || char === "[") stack.push(char);
+    if (char === "}" || char === "]") {
+      const expected = char === "}" ? "{" : "[";
+      if (stack[stack.length - 1] !== expected) return null;
+      stack.pop();
+      if (!stack.length) return text.slice(start, index + 1);
+    }
+  }
+  return null;
+}
+
+function extractJsonValue(content: string): unknown {
+  const trimmed = content.trim();
+  const candidates: string[] = [trimmed];
+  const fence = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence?.[1]) candidates.push(fence[1].trim());
+  const balanced = findBalancedJson(trimmed);
+  if (balanced) candidates.push(balanced);
+
+  for (const candidate of candidates) {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  throw new AIRequestError("AI 返回的内容不是有效 JSON，请重试", "parse");
+}
+
+function normalizedGeneratedType(value: unknown): AIGeneratedQuestionType | null {
+  const text = String(value ?? "").trim().toLowerCase();
+  if (["choice", "select", "single_choice", "选择题", "单选题"].includes(text)) return "choice";
+  if (["judge", "bool", "boolean", "判断题", "判断", "是非题"].includes(text)) return "judge";
+  if (["essay", "short_answer", "解答题", "简答题", "解答", "简答"].includes(text)) return "essay";
+  return null;
+}
+
+function normalizeGeneratedQuestion(value: unknown, allowedTypes: AIGeneratedQuestionType[]): Question | null {
+  if (!value || typeof value !== "object") return null;
+  const item = value as {
+    type?: unknown;
+    stem?: unknown;
+    options?: unknown;
+    answer?: unknown;
+    explain?: unknown;
+    note?: unknown;
+  };
+  const type = normalizedGeneratedType(item.type);
+  if (!type || !allowedTypes.includes(type)) return null;
+
+  const question = normalizeQ({
+    type,
+    stem: item.stem,
+    options: item.options,
+    answer: item.answer,
+    explain: item.explain,
+    note: item.note
+  });
+  if (!question) return null;
+  question.type = type;
+
+  if (type === "choice") {
+    if (!Array.isArray(item.options) || item.options.length < 2 || item.options.length > 4) return null;
+    if (!item.options.every((option) => typeof option === "string" && option.trim())) return null;
+    const match = question.answer.match(/^([A-Da-d])(?:[.、)）\s]|$)/);
+    if (!match) return null;
+    const letter = match[1].toUpperCase();
+    if (letter.charCodeAt(0) - 65 >= item.options.length) return null;
+    question.options = item.options.map((option) => (option as string).trim());
+    question.answer = letter;
+    return question;
+  }
+
+  question.options = [];
+  if (type === "judge") {
+    const answer = question.answer.trim();
+    if (/^(对|正确|是|√|T|true|yes)$/i.test(answer)) {
+      question.answer = "对";
+      return question;
+    }
+    if (/^(错|错误|否|×|F|false|no)$/i.test(answer)) {
+      question.answer = "错";
+      return question;
+    }
+    return null;
+  }
+
+  return question.answer ? question : null;
+}
+
+export function parseGeneratedQuestions(
+  content: string,
+  requestedCount: number,
+  allowedTypes: AIGeneratedQuestionType[],
+  fallbackTitle: string
+): AIQuestionResult {
+  const parsed = extractJsonValue(content);
+  let title = fallbackTitle;
+  let rawQuestions: unknown;
+
+  if (Array.isArray(parsed)) {
+    rawQuestions = parsed;
+  } else if (parsed && typeof parsed === "object") {
+    const object = parsed as { title?: unknown; questions?: unknown };
+    rawQuestions = object.questions;
+    if (typeof object.title === "string" && object.title.trim()) title = object.title.trim();
+  }
+
+  if (!Array.isArray(rawQuestions)) {
+    throw new AIRequestError("AI 返回的内容缺少题目列表，请重试", "parse");
+  }
+
+  const questions: Question[] = [];
+  rawQuestions.forEach((item) => {
+    const question = normalizeGeneratedQuestion(item, allowedTypes);
+    if (question) questions.push(question);
+  });
+
+  if (!questions.length) {
+    throw new AIRequestError("AI 返回的内容无法解析为有效题目，请重试", "parse");
+  }
+
+  const count = Math.min(20, Math.max(1, Math.trunc(requestedCount) || 1));
+  const limited = questions.slice(0, count);
+  const warning =
+    limited.length < count ? `AI 只返回了 ${limited.length} 道有效题目（要求 ${count} 道）` : undefined;
+
+  return {
+    title,
+    questions: limited,
+    warning
+  };
+}
+
+function formatOptionsForPrompt(question: Question): string {
+  if (!question.options.length) return "无";
+  return question.options.map((option, index) => String.fromCharCode(65 + index) + ". " + option).join("\n");
+}
+
+function imageText(text: string, maxLength: number): string {
+  return text.length > maxLength ? text.slice(0, maxLength) + "……" : text;
+}
+
+export function buildGeneratePrompt(options: AIGenerateOptions): string {
+  const count = Math.min(20, Math.max(1, Math.trunc(options.count) || 1));
+  const typeText = options.types.map((type) => TYPE_LABELS[type]).join("、") || "选择题、判断题、解答题";
+  return [
+    "主题/知识点：" + options.topic.trim(),
+    "题量：" + count,
+    "允许题型：" + typeText,
+    "难度：" + DIFFICULTY_LABELS[options.difficulty],
+    "补充要求：" + (options.instructions.trim() || "无"),
+    "",
+    "要求：",
+    "1. 尽量生成 " + count + " 道符合要求的题；无法生成足够数量时按实际数量返回，不要凑数。",
+    "2. choice：2–4 个选项，options 使用 \"A. \"、\"B. \" 等前缀；answer 只填一个选项字母。",
+    "3. judge：options 为空数组，answer 只能是“对”或“错”。",
+    "4. essay：options 为空数组，answer 写参考答案，explain 写简明解析。",
+    "5. 题干不得泄露答案；不要生成重复题或只改数字的题。",
+    "",
+    "只返回：",
+    '{"title":"题库名称","questions":[{"type":"choice","stem":"题干","options":["A. ...","B. ..."],"answer":"B","explain":"解析"}]}'
+  ].join("\n");
+}
+
+function splitMistakeNote(note: string): { answer: string; explain: string } {
+  const text = note.trim();
+  if (!text) return { answer: "未填写", explain: "无" };
+  const answerMatch = text.match(/(?:^|\n)(?:参考)?答案\s*[:：]\s*(.+?)(?=\n|$)/);
+  const explainMatch = text.match(/(?:^|\n)(?:解析|解答|详解|说明)\s*[:：]\s*([\s\S]*)$/);
+  return {
+    answer: answerMatch?.[1]?.trim() || text,
+    explain: explainMatch?.[1]?.trim() || text
+  };
+}
+
+export function buildAnalysisPrompt(mistake: Mistake, picked?: string | null): string {
+  const note = splitMistakeNote(mistake.note || "");
+  return [
+    "请解析下面这道错题（约 150–250 字）：",
+    "学科：" + (mistake.subject || "未分类"),
+    "题目：" + imageText(mistake.ocrText || "", 2000),
+    "正确答案：" + imageText(note.answer, 800),
+    "已有解析：" + imageText(note.explain, 1200),
+    "用户作答（如有）：" + (picked || "未提供"),
+    "",
+    "请用以下结构：",
+    "考查知识点：……",
+    "正确思路：……",
+    "易错点：……",
+    "复习建议：……"
+  ].join("\n");
+}
+
+export function buildHintPrompt(question: Question, previousHint?: string): string {
+  return [
+    "题目：" + question.stem,
+    "选项：" + formatOptionsForPrompt(question),
+    "正确答案（仅供校验，绝对不要直接透露）：" + (question.answer || "无"),
+    "已有解析：" + (question.explain || "无"),
+    "已有提示（如需生成下一条）：" + (previousHint || "无"),
+    "",
+    "请给出下一条与已有提示不同的引导提示；不要直接给出答案或选项字母。"
+  ].join("\n");
+}
+
+export function buildPracticePrompt(mistakes: Mistake[]): string {
+  const selected = [...mistakes]
+    .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
+    .slice(0, 20);
+  const blocks = selected.map((mistake, index) => {
+    const lines = [
+      "【错题 " + (index + 1) + "】" + (mistake.subject || "未分类"),
+      "题目：" + imageText(mistake.ocrText || "", 1500),
+      "答案与解析：" + imageText(mistake.note || "无", 800)
+    ];
+    if (mistake.aiAnalysis) lines.push("AI 解析：" + imageText(mistake.aiAnalysis, 600));
+    return lines.join("\n");
+  });
+  return [
+    "以下是学习者做错的题目（最多 20 道，优先最近更新）：",
+    blocks.join("\n\n") || "无",
+    "",
+    "请根据这些题暴露的知识点、易错点和相近难度，生成 5 道新的针对练习。不要直接复制原题或只替换数字；题型在 choice、judge、essay 中合理混合。只返回与题库生成相同的 JSON 结构。"
+  ].join("\n");
+}
+
+export async function generateQuestions(
+  settings: AISettings,
+  options: AIGenerateOptions,
+  signal?: AbortSignal
+): Promise<AIQuestionResult> {
+  if (!options.topic.trim()) throw new AIRequestError("请填写主题或知识点", "config");
+  if (!options.types.length) throw new AIRequestError("请至少选择一种题型", "config");
+  const count = Math.min(20, Math.max(1, Math.trunc(options.count) || 1));
+  const key = await requireStoredApiKey();
+  const content = await requestCompletion(
+    settings,
+    [
+      { role: "system", content: GENERATION_SYSTEM_PROMPT },
+      { role: "user", content: buildGeneratePrompt({ ...options, count }) }
+    ],
+    key,
+    { signal }
+  );
+  return parseGeneratedQuestions(content, count, options.types, "AI 生成 · " + options.topic.trim());
+}
+
+export async function analyzeMistake(
+  settings: AISettings,
+  mistake: Mistake,
+  picked?: string | null,
+  signal?: AbortSignal
+): Promise<string> {
+  const key = await requireStoredApiKey();
+  const content = await requestCompletion(
+    settings,
+    [
+      { role: "system", content: ANALYSIS_SYSTEM_PROMPT },
+      { role: "user", content: buildAnalysisPrompt(mistake, picked) }
+    ],
+    key,
+    { signal }
+  );
+  const analysis = content.trim();
+  if (!analysis) throw new AIRequestError("AI 没有返回分析内容", "empty");
+  return analysis;
+}
+
+export async function generateHint(
+  settings: AISettings,
+  question: Question,
+  previousHint?: string,
+  signal?: AbortSignal
+): Promise<string> {
+  const key = await requireStoredApiKey();
+  const content = await requestCompletion(
+    settings,
+    [
+      { role: "system", content: HINT_SYSTEM_PROMPT },
+      { role: "user", content: buildHintPrompt(question, previousHint) }
+    ],
+    key,
+    { signal }
+  );
+  const hint = content.trim();
+  if (!hint) throw new AIRequestError("AI 没有返回提示", "empty");
+  return hint;
+}
+
+export async function generatePractice(
+  settings: AISettings,
+  mistakes: Mistake[],
+  signal?: AbortSignal
+): Promise<AIQuestionResult> {
+  if (!mistakes.length) throw new AIRequestError("当前没有可用于生成练习的错题", "config");
+  const key = await requireStoredApiKey();
+  const content = await requestCompletion(
+    settings,
+    [
+      { role: "system", content: GENERATION_SYSTEM_PROMPT },
+      { role: "user", content: buildPracticePrompt(mistakes) }
+    ],
+    key,
+    { signal }
+  );
+  const today = new Date();
+  const fallbackTitle = "错题针对练习 · " + (today.getMonth() + 1) + "月" + today.getDate() + "日";
+  const result = parseGeneratedQuestions(content, 5, ["choice", "judge", "essay"], fallbackTitle);
+  return { ...result, title: fallbackTitle };
+}
+
+export async function testAIConnection(
+  settings: AISettings,
+  candidateKey?: string,
+  signal?: AbortSignal
+): Promise<string> {
+  const key = candidateKey?.trim() || (await requireStoredApiKey());
+  return requestCompletion(
+    settings,
+    [
+      { role: "system", content: TEST_SYSTEM_PROMPT },
+      { role: "user", content: "只回复 OK。" }
+    ],
+    key,
+    { signal }
+  );
+}
+
+export function getAIErrorMessage(error: unknown): string {
+  if (error instanceof AIRequestError) return error.message;
+  if (error instanceof DOMException && error.name === "AbortError") return "请求已取消";
+  if (error instanceof Error && error.message) return error.message;
+  return "AI 请求失败，请稍后重试";
+}

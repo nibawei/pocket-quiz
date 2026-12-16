@@ -5,8 +5,10 @@ import { HeroIcon, MoreIcon } from "./Icons";
 interface HomeViewProps {
   banks: Bank[];
   progress: Progress | null;
+  aiReady: boolean;
   onImport: () => void;
   onTextImport: () => void;
+  onAIGenerate: () => void;
   onOpenBank: (id: string) => void;
   onOpenMore: (id: string, anchor: HTMLElement) => void;
   onResume: () => void;
@@ -15,8 +17,10 @@ interface HomeViewProps {
 export function HomeView({
   banks,
   progress,
+  aiReady,
   onImport,
   onTextImport,
+  onAIGenerate,
   onOpenBank,
   onOpenMore,
   onResume
@@ -57,15 +61,16 @@ export function HomeView({
         <button type="button" className="primary-btn" id="impBtn" onClick={onImport}>
           ＋ 导入题目
         </button>
-        <button
-          type="button"
-          className="ghost-btn"
-          id="textImportBtn"
-          style={{ marginTop: 10 }}
-          onClick={onTextImport}
-        >
-          输入文本
-        </button>
+        <div className="row-actions" style={{ marginTop: 10 }}>
+          <button type="button" className="ghost-btn" id="textImportBtn" onClick={onTextImport}>
+            输入文本
+          </button>
+          {aiReady && (
+            <button type="button" className="ghost-btn" id="aiGenerateBtn" onClick={onAIGenerate}>
+              AI 生成题目
+            </button>
+          )}
+        </div>
         <div className="hint" style={{ marginTop: 10 }}>
           支持 TXT / Markdown / Word / PDF / JSON · 格式见「格式说明」
         </div>

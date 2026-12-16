@@ -1,7 +1,15 @@
 import type { QuizState } from "../types";
 
+interface QuizHint {
+  text: string;
+  loading: boolean;
+  error: string;
+}
+
 interface QuizViewProps {
   state: QuizState;
+  aiReady: boolean;
+  hint: QuizHint | null;
   onPick: (option: string) => void;
   onConfirm: () => void;
   onShow: () => void;
@@ -10,10 +18,13 @@ interface QuizViewProps {
   onNoAdd: () => void;
   onNext: () => void;
   onQuit: () => void;
+  onRequestHint: () => void;
 }
 
 export function QuizView({
   state,
+  aiReady,
+  hint,
   onPick,
   onConfirm,
   onShow,
@@ -21,7 +32,8 @@ export function QuizView({
   onGotRight,
   onNoAdd,
   onNext,
-  onQuit
+  onQuit,
+  onRequestHint
 }: QuizViewProps) {
   const question = state.list[state.idx];
   const total = state.list.length;
@@ -168,7 +180,36 @@ export function QuizView({
         )}
       </div>
 
-      <div style={{ marginTop: 12 }}>
+      {hint && (hint.loading || hint.text || hint.error) && (
+        <div className="ai-hint" aria-live="polite">
+          <div className="ai-hint-head">
+            <span>AI 提示</span>
+            <span>仅供参考</span>
+          </div>
+          {hint.text && <div className="ai-hint-text">{hint.text}</div>}
+          {hint.loading && <div className="hint">{hint.text ? "正在生成新的提示…" : "正在生成提示…"}</div>}
+          {hint.error && <div className="ai-message error">{hint.error}</div>}
+        </div>
+      )}
+
+      <div className="row-actions" style={{ marginTop: 12 }}>
+        {aiReady && !state.revealed && (
+          <button
+            type="button"
+            className="ghost-btn"
+            id="aiHintBtn"
+            disabled={!!hint?.loading}
+            onClick={onRequestHint}
+          >
+            {hint?.loading
+              ? "生成提示中…"
+              : hint?.text
+                ? "换个提示"
+                : hint?.error
+                  ? "重试提示"
+                  : "AI 提示"}
+          </button>
+        )}
         <button type="button" className="ghost-btn" id="quitBtn" onClick={onQuit}>
           退出小测
         </button>

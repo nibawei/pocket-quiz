@@ -34,6 +34,14 @@ export interface Mistake {
   code: string;
   updatedAt: number;
   source?: string;
+  aiAnalysis?: string;
+  aiAnalysisAt?: number;
+}
+
+export interface AISettings {
+  baseUrl: string;
+  model: string;
+  autoAnalyzeMistakes: boolean;
 }
 
 export interface QuizState {
@@ -69,5 +77,5 @@ export interface ImportDraft {
   title: string;
 }
 
-export type Tab = "home" | "mistakes" | "format";
+export type Tab = "home" | "mistakes" | "format" | "ai";
 export type Theme = "light" | "dark";

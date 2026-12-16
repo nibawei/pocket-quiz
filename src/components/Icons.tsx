@@ -46,6 +46,22 @@ export function MistakeBookIcon() {
   );
 }
 
+export function SparklesIcon() {
+  return (
+    <svg
+      fill="none"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth="1.5"
+      viewBox="0 0 24 24"
+    >
+      <path d="M12 4l1.8 4.5L18.3 10l-4.5 1.5L12 16l-1.8-4.5L5.7 10l4.5-1.5L12 4z" />
+      <path d="M19 3v4M17 5h4M5 17v4M3 19h4" />
+    </svg>
+  );
+}
+
 export function InfoIcon() {
   return (
     <svg

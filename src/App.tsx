@@ -1,18 +1,34 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, ReactNode } from "react";
-import type { Bank, ImportDraft, Mistake, Progress, Question, QuizState, Tab, Theme } from "./types";
+import type { AISettings, Bank, ImportDraft, Mistake, Progress, Question, QuizState, Tab, Theme } from "./types";
 import { Sidebar } from "./components/Sidebar";
 import { HomeView } from "./components/HomeView";
 import { ImportReview } from "./components/ImportReview";
 import { TextImport } from "./components/TextImport";
+import { AISettingsView } from "./components/AISettingsView";
+import { AIGenerateView } from "./components/AIGenerateView";
 import { QuizView } from "./components/QuizView";
 import { ResultView } from "./components/ResultView";
 import { MistakeBook } from "./components/MistakeBook";
 import { MistakeEditor } from "./components/MistakeEditor";
 import { FormatView } from "./components/FormatView";
 import { BankMenu } from "./components/BankMenu";
+import type { AIQuestionResult } from "./lib/ai";
+import type { ApiKeyState } from "./lib/aiSecrets";
+import { analyzeMistake, generateHint, getAIErrorMessage, isAISettingsComplete } from "./lib/ai";
+import { clearApiKey, getApiKeyState, loadApiKey, setApiKey } from "./lib/aiSecrets";
 import { download, uid } from "./lib/utils";
-import { loadBanks, loadMistakes, loadProgress, loadSubjects, saveBanks, saveMistakes, saveProgress } from "./lib/storage";
+import {
+  loadAISettings,
+  loadBanks,
+  loadMistakes,
+  loadProgress,
+  loadSubjects,
+  saveAISettings,
+  saveBanks,
+  saveMistakes,
+  saveProgress
+} from "./lib/storage";
 import { extractDocx, extractPdf } from "./lib/extractors";
 import { normalizeQ, parseText } from "./lib/parser";
 import { createMistake, isCorrect, toProgress } from "./lib/quiz";
@@ -22,6 +38,13 @@ interface BankMenuState {
   anchor: HTMLElement;
   left: number;
   top: number;
+}
+
+interface AIHintState {
+  key: string;
+  text: string;
+  loading: boolean;
+  error: string;
 }
 
 function createQuiz(bank: Bank): QuizState {
@@ -49,6 +72,12 @@ export default function App() {
   const [quiz, setQuiz] = useState<QuizState | null>(null);
   const [importDraft, setImportDraft] = useState<ImportDraft | null>(null);
   const [textImportOpen, setTextImportOpen] = useState(false);
+  const [aiSettings, setAISettingsState] = useState<AISettings>(() => loadAISettings());
+  const [apiKeyState, setApiKeyState] = useState<ApiKeyState>({ hasKey: false, persisted: false, supported: false });
+  const [secretsReady, setSecretsReady] = useState(false);
+  const [aiGenerateOpen, setAIGenerateOpen] = useState(false);
+  const [aiHint, setAIHint] = useState<AIHintState | null>(null);
+  const [analyzingMistakeIds, setAnalyzingMistakeIds] = useState<Set<string>>(() => new Set());
   const [editingMistakeId, setEditingMistakeId] = useState<string | null>(null);
   const [menu, setMenu] = useState<BankMenuState | null>(null);
   const [toastText, setToastText] = useState("");
@@ -56,9 +85,33 @@ export default function App() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<number | undefined>(undefined);
+  const hintAbortRef = useRef<AbortController | null>(null);
+  const analyzingRef = useRef<Set<string>>(new Set());
+  const aiReady = secretsReady && apiKeyState.hasKey && isAISettingsComplete(aiSettings);
 
   useEffect(() => {
-    return () => window.clearTimeout(toastTimer.current);
+    return () => {
+      window.clearTimeout(toastTimer.current);
+      hintAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadApiKey()
+      .then(() => {
+        if (cancelled) return;
+        setApiKeyState(getApiKeyState());
+        setSecretsReady(true);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setApiKeyState(getApiKeyState());
+        setSecretsReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -96,6 +149,12 @@ export default function App() {
     saveProgress(nextProgress);
   }
 
+  function clearAIHint(): void {
+    hintAbortRef.current?.abort();
+    hintAbortRef.current = null;
+    setAIHint(null);
+  }
+
   function beginQuiz(bank: Bank): void {
     if (!bank || !(bank.questions || []).length) {
       showToast("题库为空");
@@ -108,6 +167,8 @@ export default function App() {
     setMenu(null);
     setImportDraft(null);
     setTextImportOpen(false);
+    setAIGenerateOpen(false);
+    clearAIHint();
     setEditingMistakeId(null);
   }
 
@@ -144,6 +205,7 @@ export default function App() {
     if (next.idx >= next.list.length) return false;
     setQuiz(next);
     setTab("home");
+    clearAIHint();
     return true;
   }
 
@@ -156,6 +218,8 @@ export default function App() {
     setEditingMistakeId(null);
     setImportDraft(null);
     setTextImportOpen(false);
+    setAIGenerateOpen(false);
+    clearAIHint();
     setTab(nextTab);
   }
 
@@ -208,14 +272,18 @@ export default function App() {
     const question = quiz.list[quiz.idx];
     const all = loadMistakes();
     const subjectList = loadSubjects();
-    const nextMistakes = [...all, createMistake(question, quiz.name, all, subjectList)];
-    commitMistakes(nextMistakes);
+    const mistake = createMistake(question, quiz.name, all, subjectList);
+    commitMistakes([...all, mistake]);
     persistQuiz({ ...quiz, added: true });
     showToast("已加入错题本");
+    if (aiReady && aiSettings.autoAnalyzeMistakes) {
+      void runMistakeAnalysis(mistake.id, quiz.picked, false);
+    }
   }
 
   function handleNext(): void {
     if (!quiz) return;
+    clearAIHint();
     const next: QuizState = {
       ...quiz,
       idx: quiz.idx + 1,
@@ -236,12 +304,14 @@ export default function App() {
     if (!quiz) return;
     commitProgress(toProgress(quiz));
     setQuiz(null);
+    clearAIHint();
     showToast("进度已保存，可随时继续");
   }
 
   function handleResultHome(): void {
     setQuiz(null);
     commitProgress(null);
+    clearAIHint();
     setTab("home");
   }
 
@@ -258,6 +328,7 @@ export default function App() {
     setTab("home");
     setMenu(null);
     setImportDraft(null);
+    setAIGenerateOpen(false);
     setTextImportOpen(true);
   }
 
@@ -327,6 +398,7 @@ export default function App() {
 
     setTab("home");
     setTextImportOpen(false);
+    setAIGenerateOpen(false);
     setImportDraft({ questions, title: title || "我的题库" });
   }
 
@@ -346,6 +418,114 @@ export default function App() {
     commitBanks(nextBanks);
     setImportDraft(null);
     beginQuiz(bank);
+  }
+
+  async function handleSaveAISettings(nextSettings: AISettings, nextKey?: string): Promise<ApiKeyState> {
+    const normalized: AISettings = {
+      baseUrl: nextSettings.baseUrl.trim(),
+      model: nextSettings.model.trim(),
+      autoAnalyzeMistakes: nextSettings.autoAnalyzeMistakes
+    };
+    saveAISettings(normalized);
+    setAISettingsState(normalized);
+    if (nextKey) {
+      const state = await setApiKey(nextKey);
+      setApiKeyState(state);
+      return state;
+    }
+    return apiKeyState;
+  }
+
+  async function handleClearAIApiKey(): Promise<void> {
+    await clearApiKey();
+    setApiKeyState(getApiKeyState());
+    clearAIHint();
+  }
+
+  function handleOpenAIGenerate(): void {
+    if (!aiReady) {
+      showToast("请先在「AI 设置」中配置模型与 API Key");
+      setTab("ai");
+      return;
+    }
+    setTab("home");
+    setMenu(null);
+    setImportDraft(null);
+    setTextImportOpen(false);
+    setEditingMistakeId(null);
+    setAIGenerateOpen(true);
+  }
+
+  function handleAIGenerated(result: AIQuestionResult): void {
+    setAIGenerateOpen(false);
+    setTextImportOpen(false);
+    setImportDraft({ questions: result.questions, title: result.title || "我的题库" });
+    setTab("home");
+    if (result.warning) showToast(result.warning);
+  }
+
+  function handleAIPracticeGenerated(result: AIQuestionResult): void {
+    setQuiz(null);
+    clearAIHint();
+    setAIGenerateOpen(false);
+    setTextImportOpen(false);
+    setEditingMistakeId(null);
+    setMenu(null);
+    setImportDraft({ questions: result.questions, title: result.title || "错题针对练习" });
+    setTab("home");
+    if (result.warning) showToast(result.warning);
+  }
+
+  async function runMistakeAnalysis(id: string, picked?: string | null, manual = false): Promise<void> {
+    if (!aiReady || analyzingRef.current.has(id)) return;
+    const current = loadMistakes().find((item) => item.id === id);
+    if (!current) return;
+    analyzingRef.current.add(id);
+    setAnalyzingMistakeIds(new Set(analyzingRef.current));
+    try {
+      const analysis = await analyzeMistake(aiSettings, current, picked);
+      const latest = loadMistakes();
+      const index = latest.findIndex((item) => item.id === id);
+      if (index >= 0) {
+        const next = latest.slice();
+        next[index] = { ...next[index], aiAnalysis: analysis, aiAnalysisAt: Date.now() };
+        commitMistakes(next);
+        if (manual) showToast("AI 解析已生成");
+      }
+    } catch (error) {
+      showToast("AI 解析失败：" + getAIErrorMessage(error));
+    } finally {
+      analyzingRef.current.delete(id);
+      setAnalyzingMistakeIds(new Set(analyzingRef.current));
+    }
+  }
+
+  function handleAnalyzeMistake(id: string): void {
+    void runMistakeAnalysis(id, undefined, true);
+  }
+
+  function handleRequestHint(): void {
+    if (!quiz || !aiReady) return;
+    const question = quiz.list[quiz.idx];
+    if (!question) return;
+    const key = quiz.bankId + ":" + quiz.idx;
+    const previous = aiHint && aiHint.key === key ? aiHint.text : "";
+    hintAbortRef.current?.abort();
+    const controller = new AbortController();
+    hintAbortRef.current = controller;
+    setAIHint({ key, text: previous, loading: true, error: "" });
+
+    void generateHint(aiSettings, question, previous || undefined, controller.signal)
+      .then((text) => {
+        if (controller.signal.aborted) return;
+        if (hintAbortRef.current === controller) hintAbortRef.current = null;
+        setAIHint({ key, text, loading: false, error: "" });
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        if (hintAbortRef.current === controller) hintAbortRef.current = null;
+        setAIHint({ key, text: previous, loading: false, error: getAIErrorMessage(error) });
+      });
   }
 
   function handleOpenMenu(id: string, anchor: HTMLElement): void {
@@ -467,6 +647,11 @@ export default function App() {
     showToast("已导出 " + output.length + " 道错题，可在手机APP「我的 → 导入数据」中导入");
   }
 
+  const currentHint =
+    quiz && aiHint && aiHint.key === quiz.bankId + ":" + quiz.idx
+      ? { text: aiHint.text, loading: aiHint.loading, error: aiHint.error }
+      : null;
+
   let page: ReactNode;
   if (tab === "home") {
     if (quiz) {
@@ -476,6 +661,8 @@ export default function App() {
         ) : (
           <QuizView
             state={quiz}
+            aiReady={aiReady}
+            hint={currentHint}
             onPick={handlePick}
             onConfirm={handleConfirm}
             onShow={handleShow}
@@ -484,19 +671,30 @@ export default function App() {
             onNoAdd={handleNoAdd}
             onNext={handleNext}
             onQuit={handleQuit}
+            onRequestHint={handleRequestHint}
           />
         );
     } else if (importDraft) {
       page = <ImportReview draft={importDraft} onCancel={handleCancelImport} onSave={handleSaveImport} />;
     } else if (textImportOpen) {
       page = <TextImport onCancel={handleCancelTextImport} onParse={handleParseTextInput} />;
+    } else if (aiGenerateOpen) {
+      page = (
+        <AIGenerateView
+          settings={aiSettings}
+          onCancel={() => setAIGenerateOpen(false)}
+          onGenerated={handleAIGenerated}
+        />
+      );
     } else {
       page = (
         <HomeView
           banks={banks}
           progress={progress}
+          aiReady={aiReady}
           onImport={handleImportClick}
           onTextImport={handleOpenTextImport}
+          onAIGenerate={handleOpenAIGenerate}
           onOpenBank={startQuiz}
           onOpenMore={handleOpenMenu}
           onResume={handleResumeBank}
@@ -517,14 +715,29 @@ export default function App() {
     ) : (
       <MistakeBook
         mistakes={mistakes}
+        aiReady={aiReady}
+        aiSettings={aiSettings}
+        analyzingMistakeIds={analyzingMistakeIds}
         onEdit={handleEditMistake}
         onDelete={handleDeleteMistake}
         onClear={handleClearMistakes}
         onExport={exportForApp}
+        onAnalyzeMistake={handleAnalyzeMistake}
+        onAIPracticeGenerated={handleAIPracticeGenerated}
       />
     );
-  } else {
+  } else if (tab === "format") {
     page = <FormatView />;
+  } else {
+    page = (
+      <AISettingsView
+        settings={aiSettings}
+        apiKeyState={apiKeyState}
+        secretsReady={secretsReady}
+        onSave={handleSaveAISettings}
+        onClearKey={handleClearAIApiKey}
+      />
+    );
   }
 
   return (

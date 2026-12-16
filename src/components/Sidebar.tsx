@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { Tab, Theme } from "../types";
-import { InfoIcon, LogoIcon, MistakeBookIcon, MoonIcon, QuizIcon, SunIcon } from "./Icons";
+import { InfoIcon, LogoIcon, MistakeBookIcon, MoonIcon, QuizIcon, SparklesIcon, SunIcon } from "./Icons";
 
 interface SidebarProps {
   tab: Tab;
@@ -12,7 +12,8 @@ interface SidebarProps {
 const tabs: Array<{ key: Tab; label: string; icon: ReactNode }> = [
   { key: "home", label: "小测", icon: <QuizIcon /> },
   { key: "mistakes", label: "错题本", icon: <MistakeBookIcon /> },
-  { key: "format", label: "格式说明", icon: <InfoIcon /> }
+  { key: "format", label: "格式说明", icon: <InfoIcon /> },
+  { key: "ai", label: "AI 设置", icon: <SparklesIcon /> }
 ];
 
 export function Sidebar({ tab, theme, onTabClick, onToggleTheme }: SidebarProps) {
