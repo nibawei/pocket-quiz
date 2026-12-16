@@ -30,7 +30,7 @@ import {
   saveProgress
 } from "./lib/storage";
 import { extractDocx, extractPdf } from "./lib/extractors";
-import { normalizeQ, parseText } from "./lib/parser";
+import { parseJsonQuestions, parseText } from "./lib/parser";
 import { createMistake, isCorrect, toProgress } from "./lib/quiz";
 
 interface BankMenuState {
@@ -337,17 +337,34 @@ export default function App() {
   }
 
   function handleParseTextInput(rawText: string): void {
-    if (!rawText.trim()) {
+    const input = rawText.trim();
+    if (!input) {
       showToast("请输入题目文本");
       return;
     }
-    const questions = parseText(rawText);
+
+    const looksLikeJson = input.startsWith("{") || input.startsWith("[");
+    let questions: Question[];
+    let title = "我的题库";
+    if (looksLikeJson) {
+      try {
+        const parsed = parseJsonQuestions(input, title);
+        questions = parsed.questions;
+        title = parsed.title;
+      } catch {
+        showToast("JSON 解析失败");
+        return;
+      }
+    } else {
+      questions = parseText(rawText);
+    }
+
     if (!questions.length) {
       showToast("没识别到题目，请按格式检查文本");
       return;
     }
     setTextImportOpen(false);
-    setImportDraft({ questions, title: "我的题库" });
+    setImportDraft({ questions, title });
   }
 
   async function handleImportFile(event: ChangeEvent<HTMLInputElement>): Promise<void> {
@@ -377,12 +394,9 @@ export default function App() {
     let title = file.name.replace(/\.[^.]+$/, "");
     if (extension === "json") {
       try {
-        const obj = JSON.parse(text);
-        const items = Array.isArray(obj) ? obj : obj.questions || [];
-        title = obj.title || title;
-        questions = items
-          .map((item: unknown) => normalizeQ(item))
-          .filter((item: Question | null): item is Question => Boolean(item));
+        const parsed = parseJsonQuestions(text, title);
+        title = parsed.title;
+        questions = parsed.questions;
       } catch {
         showToast("JSON 解析失败");
         return;

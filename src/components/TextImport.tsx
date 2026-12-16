@@ -21,11 +21,12 @@ export function TextImport({ onCancel, onParse }: TextImportProps) {
   return (
     <>
       <div className="sec-title">
-        输入文本 <span>粘贴题目文本</span>
+        输入文本 <span>粘贴题目文本或 JSON</span>
       </div>
       <div className="card">
         <div className="hint" style={{ marginBottom: 10 }}>
           格式与 TXT / Markdown 相同：每题之间空一行，可使用选择题、判断题、解答题等题型标签。
+          也可粘贴 JSON 对象或数组，系统会自动识别。
         </div>
         <textarea
           id="importText"

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeQ, parseText } from "../src/lib/parser";
+import { normalizeQ, parseJsonQuestions, parseText } from "../src/lib/parser";
 
 describe("parseText", () => {
   it("parses a numbered, typed multiple-choice question with options on one line", () => {
@@ -107,6 +107,48 @@ describe("parseText", () => {
 
   it("returns an empty list when no text is provided", () => {
     expect(parseText("\n\n")).toEqual([]);
+  });
+});
+
+describe("parseJsonQuestions", () => {
+  it("parses an object with title and questions and drops invalid items", () => {
+    const result = parseJsonQuestions(
+      JSON.stringify({
+        title: "  文本 JSON 题库  ",
+        questions: [
+          { type: "choice", stem: "JSON 题干", options: ["A.1", "B.2"], answer: "b" },
+          { type: "judge", stem: "JSON 判断", answer: "对" },
+          { stem: "" }
+        ]
+      }),
+      "我的题库"
+    );
+
+    expect(result.title).toBe("文本 JSON 题库");
+    expect(result.questions).toHaveLength(2);
+    expect(result.questions[0]).toMatchObject({ type: "choice", answer: "b", options: ["A.1", "B.2"] });
+    expect(result.questions[1]).toMatchObject({ type: "judge", stem: "JSON 判断" });
+  });
+
+  it("supports top-level arrays and falls back when no title is present", () => {
+    const result = parseJsonQuestions(
+      JSON.stringify([{ type: "essay", stem: "简答题", answer: "参考" }]),
+      "我的题库"
+    );
+    expect(result.title).toBe("我的题库");
+    expect(result.questions).toHaveLength(1);
+    expect(result.questions[0].type).toBe("essay");
+  });
+
+  it("returns an empty list for valid JSON without questions and throws for invalid shapes", () => {
+    expect(parseJsonQuestions(JSON.stringify({ title: "空题库" }), "fallback")).toEqual({
+      title: "空题库",
+      questions: []
+    });
+    expect(() => parseJsonQuestions("{not json", "fallback")).toThrow();
+    expect(() => parseJsonQuestions(JSON.stringify({ questions: {} }), "fallback")).toThrow(
+      "questions 必须是数组"
+    );
   });
 });
 

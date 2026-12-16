@@ -27,6 +27,25 @@ export function normalizeQ(o: unknown): Question | null {
   };
 }
 
+export interface JsonQuestionImportResult {
+  title: string;
+  questions: Question[];
+}
+
+export function parseJsonQuestions(text: string, fallbackTitle: string): JsonQuestionImportResult {
+  const obj = JSON.parse(text);
+  const items = Array.isArray(obj) ? obj : obj.questions || [];
+  if (!Array.isArray(items)) throw new TypeError("questions 必须是数组");
+  const rawTitle = !Array.isArray(obj) && obj.title ? String(obj.title).trim() : "";
+  const questions = items
+    .map((item: unknown) => normalizeQ(item))
+    .filter((item: Question | null): item is Question => Boolean(item));
+  return {
+    title: rawTitle || fallbackTitle,
+    questions
+  };
+}
+
 export function parseText(text: string): Question[] {
   const raw = String(text).replace(/\r\n?/g, "\n").split("\n");
   const blocks: string[][] = [];

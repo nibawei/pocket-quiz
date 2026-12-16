@@ -2,7 +2,7 @@
 
 ## Purpose
 
-React 19 + TypeScript + Vite 重构版。保留原单文件页面的界面与功能：支持导入 TXT / Markdown / Word(.docx) / PDF / JSON 题目，也可在首页点「输入文本」直接粘贴题目文本解析；选择题自动判分，错题可一键收入错题本并导出 JSON，答题进度与题库保存在浏览器 `localStorage`（沿用 `webQuizBank` / `webMistakes` / `webSubjects` / `webQuizProgress`）。核心功能无需账号、后端或联网；启用 AI 功能时需访问用户配置的 OpenAI 兼容接口，API Key 加密保存在本机浏览器。AI 配置与安全说明见 [docs/ai.md](docs/ai.md)。生产构建仍输出单个 HTML 文件。
+React 19 + TypeScript + Vite 重构版。保留原单文件页面的界面与功能：支持导入 TXT / Markdown / Word(.docx) / PDF / JSON 题目，也可在首页点「输入文本」直接粘贴题目文本或 JSON 解析；选择题自动判分，错题可一键收入错题本并导出 JSON，答题进度与题库保存在浏览器 `localStorage`（沿用 `webQuizBank` / `webMistakes` / `webSubjects` / `webQuizProgress`）。核心功能无需账号、后端或联网；启用 AI 功能时需访问用户配置的 OpenAI 兼容接口，API Key 加密保存在本机浏览器。AI 配置与安全说明见 [docs/ai.md](docs/ai.md)。生产构建仍输出单个 HTML 文件。
 
 ## Run / Build Commands
 
