@@ -6,10 +6,10 @@ interface TextImportProps {
 }
 
 const placeholder = [
-  "1.[选择题] 1+1 等于多少？",
-  "A.1  B.2  C.3  D.4",
-  "答案：B",
-  "解析：基础算术",
+  "1.[选择题] 函数 $f(x)=x^2+1$，则 $f(2)$ 等于多少？",
+  "A.$3$  B.$4$  C.$5$  D.$6$",
+  "答案：C",
+  "解析：$f(2)=2^2+1=5$",
   "",
   "2.[判断题] 1+1=2 是否正确？",
   "答案：对"
@@ -26,7 +26,7 @@ export function TextImport({ onCancel, onParse }: TextImportProps) {
       <div className="card">
         <div className="hint" style={{ marginBottom: 10 }}>
           格式与 TXT / Markdown 相同：每题之间空一行，可使用选择题、判断题、解答题等题型标签。
-          也可粘贴 JSON 对象或数组，系统会自动识别。
+          也可粘贴 JSON 对象或数组，系统会自动识别。支持 LaTeX 公式：$...$ 行内、$$...$$ 独立。
         </div>
         <textarea
           id="importText"

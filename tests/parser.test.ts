@@ -143,6 +143,27 @@ describe("parseJsonQuestions", () => {
     expect(result.questions[1]).toMatchObject({ type: "judge", stem: "JSON 判断" });
   });
 
+  it("preserves LaTeX source and escaped backslashes from JSON", () => {
+    const formula = String.raw`求 $\frac{1}{2}$ 的值`;
+    const result = parseJsonQuestions(
+      JSON.stringify({
+        questions: [
+          {
+            type: "choice",
+            stem: formula,
+            options: [String.raw`A.$\frac{1}{2}$`, String.raw`B.$\frac{2}{3}$`],
+            answer: "A",
+            explain: String.raw`$\frac{1}{2}$`
+          }
+        ]
+      }),
+      "我的题库"
+    );
+    expect(result.questions[0].stem).toBe(formula);
+    expect(result.questions[0].options).toEqual([String.raw`A.$\frac{1}{2}$`, String.raw`B.$\frac{2}{3}$`]);
+    expect(result.questions[0].explain).toBe(String.raw`$\frac{1}{2}$`);
+  });
+
   it("supports top-level arrays and falls back when no title is present", () => {
     const result = parseJsonQuestions(
       JSON.stringify([{ type: "essay", stem: "简答题", answer: "参考" }]),

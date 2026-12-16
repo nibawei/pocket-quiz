@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import type { ImportDraft } from "../types";
+import { MathText } from "./MathText";
 
 interface ImportReviewProps {
   draft: ImportDraft;
@@ -37,10 +38,27 @@ export function ImportReview({ draft, onCancel, onSave }: ImportReviewProps) {
                 <span>第 {index + 1} 题</span>
                 <span className="pv-tag">{typeLabel}</span>
               </div>
-              <div className="pv-stem">{question.stem}</div>
-              {question.options.length > 0 && <div className="pv-opts">{question.options.join("　")}</div>}
-              <div className="pv-ans">答案：{question.answer || "（空）"}</div>
-              {question.explain && <div className="hint">解析：{question.explain}</div>}
+              <div className="pv-stem">
+                <MathText text={question.stem} />
+              </div>
+              {question.options.length > 0 && (
+                <div className="pv-opts">
+                  {question.options.map((option, optionIndex) => (
+                    <Fragment key={optionIndex}>
+                      {optionIndex > 0 ? "　" : null}
+                      <MathText text={String(option)} />
+                    </Fragment>
+                  ))}
+                </div>
+              )}
+              <div className="pv-ans">
+                答案：{question.answer ? <MathText text={question.answer} /> : "（空）"}
+              </div>
+              {question.explain && (
+                <div className="hint">
+                  解析：<MathText text={question.explain} />
+                </div>
+              )}
             </div>
           );
         })}

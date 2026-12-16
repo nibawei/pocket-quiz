@@ -190,3 +190,16 @@ textarea{resize:vertical; line-height:1.6;}
 .filter-row .ai-practice-btn{width:auto; flex:0 0 auto; min-height:44px; padding:0 14px;}
 .ai-practice-hint{margin:-8px 0 14px;}
 .ai-practice-hint + .ai-message{margin-top:-6px; margin-bottom:14px;}
+
+/* LaTeX 公式 */
+.format-body code{font-family:ui-monospace,Menlo,Consolas,monospace; font-size:.92em; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:5px; padding:1px 5px;}
+.math-text{display:inline;}
+.math-text .katex{color:inherit; font-size:1.08em;}
+.math-inline{display:inline;}
+.math-block{display:block; max-width:100%; margin:8px 0; overflow-x:auto; overflow-y:hidden; text-align:center;}
+.math-block .katex-display{margin:0;}
+.math-demo{background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin:8px 0 16px;}
+.math-demo-title{color:var(--ink); font-size:var(--font-sub); font-weight:600; margin-bottom:8px;}
+.math-demo-question{color:var(--ink); font-size:var(--font-body); line-height:1.8;}
+.math-demo-answer{margin-top:4px; color:var(--ink-2); font-size:var(--font-sub);}
+.math-demo-display{margin-top:8px; padding-top:8px; border-top:1px dashed var(--line);}

@@ -1,4 +1,5 @@
 import type { QuizState } from "../types";
+import { MathText } from "./MathText";
 
 interface QuizHint {
   text: string;
@@ -54,7 +55,9 @@ export function QuizView({
             {state.idx + 1} / {total}
           </span>
         </div>
-        <div className="qz-stem">{question.stem}</div>
+        <div className="qz-stem">
+          <MathText text={question.stem} />
+        </div>
 
         {!state.revealed ? (
           <>
@@ -73,7 +76,7 @@ export function QuizView({
                       >
                         <span className="letter">{letter}</span>
                         <span className="txt">
-                          {String(option).replace(/^[A-Da-d][\.、\)）]\s*/, "")}
+                          <MathText text={String(option).replace(/^[A-Da-d][\.、\)）]\s*/, "")} />
                         </span>
                       </button>
                     );
@@ -137,8 +140,14 @@ export function QuizView({
               <div className="ah">
                 {reviewType ? "参考答案" : state.isCorrect ? "✓ 回答正确" : "✕ 回答错误"}
               </div>
-              <div className="av">{question.answer || "（未填写答案）"}</div>
-              {question.explain && <div className="ae">解析：{question.explain}</div>}
+              <div className="av">
+                <MathText text={question.answer || "（未填写答案）"} />
+              </div>
+              {question.explain && (
+                <div className="ae">
+                  解析：<MathText text={question.explain} />
+                </div>
+              )}
             </div>
 
             {(question.type === "essay" || question.type === "judge" || question.type === "fill") && (
@@ -186,7 +195,11 @@ export function QuizView({
             <span>AI 提示</span>
             <span>仅供参考</span>
           </div>
-          {hint.text && <div className="ai-hint-text">{hint.text}</div>}
+          {hint.text && (
+            <div className="ai-hint-text">
+              <MathText text={hint.text} />
+            </div>
+          )}
           {hint.loading && <div className="hint">{hint.text ? "正在生成新的提示…" : "正在生成提示…"}</div>}
           {hint.error && <div className="ai-message error">{hint.error}</div>}
         </div>

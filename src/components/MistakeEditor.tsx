@@ -14,7 +14,7 @@ export function MistakeEditor({ mistake, onCancel, onSave }: MistakeEditorProps)
   return (
     <div className="card">
       <div className="hint" style={{ marginBottom: 10 }}>
-        编辑错题（题干 / 答案）
+        编辑错题（题干 / 答案；支持 LaTeX 公式）
       </div>
       <div className="hint">题干</div>
       <textarea id="edStem" rows={5} value={stem} onChange={(event) => setStem(event.target.value)} />

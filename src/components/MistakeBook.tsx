@@ -3,6 +3,7 @@ import type { AISettings, Mistake } from "../types";
 import type { AIQuestionResult } from "../lib/ai";
 import { generatePractice, getAIErrorMessage } from "../lib/ai";
 import { fmtDateTime, fmtDay } from "../lib/utils";
+import { MathText } from "./MathText";
 
 interface MistakeBookProps {
   mistakes: Mistake[];
@@ -152,8 +153,14 @@ export function MistakeBook({
                   <span className="m-code">{mistake.code || mistake.subject}</span>
                   <span>{fmtDay(mistake.createdAt)}</span>
                 </div>
-                <div className="m-stem">{mistake.ocrText}</div>
-                {mistake.note && <div className="m-note">{mistake.note}</div>}
+                <div className="m-stem">
+                  <MathText text={mistake.ocrText} />
+                </div>
+                {mistake.note && (
+                  <div className="m-note">
+                    <MathText text={mistake.note} />
+                  </div>
+                )}
                 {aiReady && (
                   <div className="m-ai">
                     <div className="m-ai-head">
@@ -170,7 +177,11 @@ export function MistakeBook({
                         </button>
                       )}
                     </div>
-                    {mistake.aiAnalysis && <div className="m-ai-body">{mistake.aiAnalysis}</div>}
+                    {mistake.aiAnalysis && (
+                      <div className="m-ai-body">
+                        <MathText text={mistake.aiAnalysis} />
+                      </div>
+                    )}
                     {mistake.aiAnalysis && mistake.aiAnalysisAt && (
                       <div className="m-ai-time">AI 生成于 {fmtDateTime(mistake.aiAnalysisAt)}</div>
                     )}
