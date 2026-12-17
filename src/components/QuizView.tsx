@@ -39,7 +39,13 @@ export function QuizView({
   const question = state.list[state.idx];
   const total = state.list.length;
   const typeLabel =
-    question.type === "choice" ? "选择题" : question.type === "judge" ? "判断题" : "解答题";
+    question.type === "choice"
+      ? "选择题"
+      : question.type === "judge"
+        ? "判断题"
+        : question.type === "fill"
+          ? "填空题"
+          : "解答题";
   const reviewType = question.type === "essay" || question.type === "fill";
 
   return (

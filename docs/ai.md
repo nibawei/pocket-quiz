@@ -11,8 +11,13 @@
 如果填写的 Base URL 已经以 `/chat/completions` 结尾，则直接使用该地址。常见示例：
 
 - DeepSeek：`https://api.deepseek.com/v1`
+- 通义千问：`https://dashscope.aliyuncs.com/compatible-mode/v1`
+- Kimi：`https://api.moonshot.cn/v1`
+- 智谱 GLM：`https://open.bigmodel.cn/api/paas/v4`
 - OpenAI：`https://api.openai.com/v1`
 - 本机 Ollama：`http://localhost:11434/v1`
+
+「AI 设置」页内置上述常见服务商的预设按钮，选择后会自动填入 Base URL 和模型名称，也可切换为自定义地址。
 
 Base URL 允许 HTTPS，或本机回环地址上的 HTTP；其他 HTTP 地址会被拒绝，避免以明文发送 API Key。浏览器直连要求模型服务允许跨域（CORS）；如果服务不支持浏览器跨域，请填写兼容的代理地址。Ollama 等本地服务可能需要单独配置 `OLLAMA_ORIGINS`。
 
@@ -43,7 +48,7 @@ Base URL 允许 HTTPS，或本机回环地址上的 HTTP；其他 HTTP 地址会
 
 ## AI 功能说明
 
-- **AI 生成题目**：按主题、题量、题型、难度和补充要求生成题目。结果先进入导入校对页，确认并保存后才写入题库。
+- **AI 生成题目**：可填写学科、知识点/出题范围，支持 1–30 题、选择/判断/填空/解答题以及期末/考研难度。结果先进入导入校对页，确认并保存后才写入题库。
 - **错题自动解析**：加入错题后，如果已开启自动解析，则在后台生成解析并保存到该错题的 AI 解析字段。失败不会改动原错题，可手动重新解析。
 - **题目引导提示**：答题时生成不直接透露最终答案的提示，可请求另一条提示；提示只存在于当前题目，不写入进度。
 - **错题针对练习**：按当前学科筛选的错题生成 5 道新题；筛选结果超过 20 道时使用最近更新的 20 道。同样先进入导入校对页。

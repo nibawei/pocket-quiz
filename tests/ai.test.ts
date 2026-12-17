@@ -6,6 +6,7 @@ vi.mock("../src/lib/aiSecrets", () => ({
 }));
 
 import {
+  AI_PROVIDER_PRESETS,
   AIRequestError,
   buildAnalysisPrompt,
   buildChatEndpoint,
@@ -97,6 +98,20 @@ describe("AI endpoint and configuration validation", () => {
     expect(isAISettingsComplete({ ...settings, model: "" })).toBe(false);
     expect(isAISettingsComplete({ ...settings, baseUrl: "http://api.example.com/v1" })).toBe(false);
   });
+
+  it("ships valid OpenAI-compatible provider presets", () => {
+    expect(AI_PROVIDER_PRESETS.map((preset) => preset.name)).toEqual([
+      "DeepSeek",
+      "通义千问",
+      "Kimi",
+      "智谱 GLM",
+      "OpenAI"
+    ]);
+    AI_PROVIDER_PRESETS.forEach((preset) => {
+      expect(validateAIBaseUrl(preset.baseUrl)).toBeNull();
+      expect(preset.model).not.toBe("");
+    });
+  });
 });
 
 describe("AI request client", () => {
@@ -158,6 +173,35 @@ describe("AI request client", () => {
       vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({}, status)));
       await expect(requestCompletion(settings, messages, "sk-test")).rejects.toMatchObject({ code });
     }
+  });
+
+  it("turns common provider error codes into actionable diagnostics", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse({ error: { message: "1113 insufficient balance" } }, 402))
+    );
+    await expect(requestCompletion(settings, messages, "sk-test")).rejects.toMatchObject({
+      code: "quota",
+      message: expect.stringContaining("余额不足")
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse({ error: { message: "1003 token expired" } }, 400))
+    );
+    await expect(requestCompletion(settings, messages, "sk-test")).rejects.toMatchObject({
+      code: "auth",
+      message: expect.stringContaining("1003")
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse({ error: { message: "1211 model does not exist" } }, 400))
+    );
+    await expect(requestCompletion(settings, messages, "sk-test")).rejects.toMatchObject({
+      code: "not-found",
+      message: expect.stringContaining("模型名称")
+    });
   });
 
   it("maps network failures to a CORS-aware error", async () => {
@@ -319,6 +363,30 @@ describe("AI question validation", () => {
     expect(result.questions[1].answer).toBe("B");
   });
 
+  it("accepts AI-generated fill-in-the-blank questions when requested", () => {
+    const result = parseGeneratedQuestions(
+      JSON.stringify({
+        questions: [
+          {
+            type: "fill",
+            stem: "水的化学式是___。",
+            options: [],
+            answer: "H₂O",
+            explain: "水由两个氢原子和一个氧原子组成。"
+          }
+        ]
+      }),
+      1,
+      ["fill"],
+      "fallback"
+    );
+    expect(result.questions[0]).toMatchObject({
+      type: "fill",
+      options: [],
+      answer: "H₂O"
+    });
+  });
+
   it("rejects choices whose labels, answers, or option text are inconsistent", () => {
     const result = parseGeneratedQuestions(
       JSON.stringify({
@@ -371,6 +439,23 @@ describe("AI prompt builders", () => {
     expect(prompt).toContain('"explain":"$f(2)=2^2+1=5$"');
     const example = JSON.parse(prompt.split("\n").pop() || "");
     expect(example.questions[0].options[0]).toBe(String.raw`A.$\frac{1}{2}$`);
+  });
+
+  it("supports subject, fill questions, exam difficulty, and a 30-question limit", () => {
+    const prompt = buildGeneratePrompt({
+      subject: "高等数学",
+      topic: "函数与极限",
+      count: 50,
+      types: ["fill"],
+      difficulty: "exam",
+      instructions: ""
+    });
+    expect(prompt).toContain("学科：高等数学");
+    expect(prompt).toContain("主题/知识点：函数与极限");
+    expect(prompt).toContain("题量：30");
+    expect(prompt).toContain("允许题型：填空题");
+    expect(prompt).toContain("期末/考研难度");
+    expect(prompt).toContain("fill：options 为空数组");
   });
 
   it("separates the answer from the explanation for mistake analysis", () => {

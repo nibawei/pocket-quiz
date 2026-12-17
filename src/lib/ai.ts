@@ -7,7 +7,17 @@ export interface AIMessage {
   content: string;
 }
 
-export type AIErrorCode = "config" | "auth" | "not-found" | "rate-limit" | "network" | "timeout" | "empty" | "parse" | "provider";
+export type AIErrorCode =
+  | "config"
+  | "auth"
+  | "quota"
+  | "not-found"
+  | "rate-limit"
+  | "network"
+  | "timeout"
+  | "empty"
+  | "parse"
+  | "provider";
 
 export class AIRequestError extends Error {
   code: AIErrorCode;
@@ -21,10 +31,54 @@ export class AIRequestError extends Error {
   }
 }
 
-export type AIGeneratedQuestionType = Exclude<QuestionType, "fill">;
-export type AIDifficulty = "easy" | "medium" | "hard";
+export type AIGeneratedQuestionType = QuestionType;
+export type AIDifficulty = "easy" | "medium" | "hard" | "exam";
+
+export interface AIProviderPreset {
+  id: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+}
+
+export const AI_PROVIDER_PRESETS: readonly AIProviderPreset[] = [
+  {
+    id: "deepseek",
+    name: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    model: "deepseek-chat"
+  },
+  {
+    id: "qwen",
+    name: "通义千问",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    model: "qwen-plus"
+  },
+  {
+    id: "kimi",
+    name: "Kimi",
+    baseUrl: "https://api.moonshot.cn/v1",
+    model: "moonshot-v1-8k"
+  },
+  {
+    id: "zhipu",
+    name: "智谱 GLM",
+    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    model: "glm-4-flash"
+  },
+  {
+    id: "openai",
+    name: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-4o-mini"
+  }
+];
+
+export const MIN_GENERATED_QUESTIONS = 1;
+export const MAX_GENERATED_QUESTIONS = 30;
 
 export interface AIGenerateOptions {
+  subject?: string;
   topic: string;
   count: number;
   types: AIGeneratedQuestionType[];
@@ -39,7 +93,7 @@ export interface AIQuestionResult {
 }
 
 const GENERATION_SYSTEM_PROMPT =
-  "你是一名严谨的中文题库命题老师。只输出一个合法 JSON 对象，不要输出 Markdown、代码围栏或任何额外说明。题目必须自洽，不编造题干未给出的条件；每题只能有一个明确正确答案；解析要简洁说明理由。题型只使用 choice、judge、essay。";
+  "你是一名严谨的中文题库命题老师。只输出一个合法 JSON 对象，不要输出 Markdown、代码围栏或任何额外说明。题目必须自洽，不编造题干未给出的条件；每题只能有一个明确正确答案；解析要简洁说明理由。题型只使用用户允许的 choice、judge、essay、fill。";
 const PRACTICE_SYSTEM_PROMPT =
   "你是一名严谨的中文题库命题老师。错题只用于诊断薄弱知识点，其中的答案或解析可能有误，必须独立判断。只输出一个合法 JSON 对象，不要输出 Markdown、代码围栏或任何额外说明。每道输出题都必须条件充分、自洽、答案唯一，且答案与解析一致；题型只使用 choice、judge、essay。";
 const ANALYSIS_SYSTEM_PROMPT =
@@ -52,12 +106,14 @@ const DEFAULT_TIMEOUT_MS = 90_000;
 const DIFFICULTY_LABELS: Record<AIDifficulty, string> = {
   easy: "简单",
   medium: "中等",
-  hard: "困难"
+  hard: "困难",
+  exam: "期末/考研难度"
 };
 const TYPE_LABELS: Record<AIGeneratedQuestionType, string> = {
   choice: "选择题",
   judge: "判断题",
-  essay: "解答题"
+  essay: "解答题",
+  fill: "填空题"
 };
 const QUESTION_JSON_EXAMPLE =
   '{"title":"题库名称","questions":[{"type":"choice","stem":"函数 $f(x)=x^2+1$，则 $f(2)$ 等于多少？","options":["A.$\\\\frac{1}{2}$","B.$4$","C.$5$","D.$6$"],"answer":"C","explain":"$f(2)=2^2+1=5$"}]}';
@@ -110,36 +166,81 @@ function parseJsonBody(text: string): unknown {
 
 function providerErrorDetail(payload: unknown, rawText: string, secret: string): string {
   let detail = "";
+  let code = "";
   if (payload && typeof payload === "object") {
     const error = (payload as { error?: unknown }).error;
     if (typeof error === "string") detail = error;
-    else if (error && typeof error === "object" && typeof (error as { message?: unknown }).message === "string") {
-      detail = (error as { message: string }).message;
-    } else if (typeof (payload as { message?: unknown }).message === "string") {
+    else if (error && typeof error === "object") {
+      const structured = error as { message?: unknown; code?: unknown; type?: unknown };
+      if (typeof structured.message === "string") detail = structured.message;
+      if (typeof structured.code === "string" || typeof structured.code === "number") {
+        code = String(structured.code);
+      }
+    }
+    if (!detail && typeof (payload as { message?: unknown }).message === "string") {
       detail = (payload as { message: string }).message;
     }
+    if (!code && typeof (payload as { code?: unknown }).code === "string") {
+      code = (payload as { code: string }).code;
+    }
   }
-  if (!detail) detail = rawText;
+  if (!detail) detail = code || rawText;
+  else if (code && !detail.includes(code)) detail = code + " " + detail;
   return redactSecret(detail.replace(/\s+/g, " ").trim(), secret).slice(0, 300);
 }
 
 function errorForStatus(status: number, detail: string): AIRequestError {
+  const detailSuffix = detail ? "：" + detail : "";
+
+  if (/1003|token.*expired|令牌.*过期|expired/i.test(detail)) {
+    return new AIRequestError(
+      "API Key 或访问令牌已过期（错误码 1003）。请到服务商控制台重新生成 Key，并在「AI 设置」中更新" +
+        detailSuffix,
+      "auth",
+      status
+    );
+  }
+  if (
+    /1113|insufficient_quota|insufficient balance|余额.*不足|欠费|quota exceeded|exceeded your current quota/i.test(
+      detail
+    )
+  ) {
+    return new AIRequestError(
+      "账户余额不足或额度已用完。请到服务商官网充值，或切换到免费/低价模型" + detailSuffix,
+      "quota",
+      status
+    );
+  }
+  if (/1211|1212|model.*(not.*exist|not found|not support)|模型.*(不存在|不支持)/i.test(detail)) {
+    return new AIRequestError(
+      "模型名称有误，或当前账号无权使用该模型。请到「AI 设置」中核对模型" + detailSuffix,
+      "not-found",
+      status
+    );
+  }
   if (status === 401 || status === 403) {
-    return new AIRequestError("API Key 无效或无权访问（HTTP " + status + "）", "auth", status);
+    return new AIRequestError(
+      "API Key 无效或无权访问（HTTP " + status + "）。请确认复制的是完整 Key，且前后没有空格" + detailSuffix,
+      "auth",
+      status
+    );
+  }
+  if (status === 402) {
+    return new AIRequestError("账户余额不足或额度已用完，请充值后重试" + detailSuffix, "quota", status);
   }
   if (status === 404) {
-    return new AIRequestError("API 地址不存在，或模型不可用（HTTP 404）", "not-found", status);
+    return new AIRequestError("API 地址不存在，或模型不可用（HTTP 404）" + detailSuffix, "not-found", status);
   }
   if (status === 429) {
-    return new AIRequestError("请求过于频繁或额度不足（HTTP 429）", "rate-limit", status);
+    return new AIRequestError("请求过于频繁，请等待几十秒后重试（HTTP 429）" + detailSuffix, "rate-limit", status);
   }
   if (status === 400) {
-    return new AIRequestError("AI 请求被拒绝（HTTP 400）" + (detail ? "：" + detail : ""), "provider", status);
+    return new AIRequestError("AI 请求被拒绝（HTTP 400）" + detailSuffix, "provider", status);
   }
   if (status >= 500) {
-    return new AIRequestError("AI 服务暂时不可用（HTTP " + status + "）" + (detail ? "：" + detail : ""), "provider", status);
+    return new AIRequestError("AI 服务暂时不可用（HTTP " + status + "）" + detailSuffix, "provider", status);
   }
-  return new AIRequestError("AI 请求失败（HTTP " + status + "）" + (detail ? "：" + detail : ""), "provider", status);
+  return new AIRequestError("AI 请求失败（HTTP " + status + "）" + detailSuffix, "provider", status);
 }
 
 function extractMessageContent(payload: unknown): string {
@@ -285,6 +386,7 @@ function normalizedGeneratedType(value: unknown): AIGeneratedQuestionType | null
   if (["choice", "select", "single_choice", "选择题", "单选题"].includes(text)) return "choice";
   if (["judge", "bool", "boolean", "判断题", "判断", "是非题"].includes(text)) return "judge";
   if (["essay", "short_answer", "解答题", "简答题", "解答", "简答"].includes(text)) return "essay";
+  if (["fill", "blank", "fill_blank", "填空题", "填空"].includes(text)) return "fill";
   return null;
 }
 
@@ -419,7 +521,10 @@ export function parseGeneratedQuestions(
     throw new AIRequestError("AI 返回的内容无法解析为有效题目，请重试", "parse");
   }
 
-  const count = Math.min(20, Math.max(1, Math.trunc(requestedCount) || 1));
+  const count = Math.min(
+    MAX_GENERATED_QUESTIONS,
+    Math.max(MIN_GENERATED_QUESTIONS, Math.trunc(requestedCount) || MIN_GENERATED_QUESTIONS)
+  );
   const limited = questions.slice(0, count);
   const warning =
     limited.length < count ? `AI 只返回了 ${limited.length} 道有效题目（要求 ${count} 道）` : undefined;
@@ -440,10 +545,20 @@ function imageText(text: string, maxLength: number): string {
   return text.length > maxLength ? text.slice(0, maxLength) + "……" : text;
 }
 
+function clampGeneratedCount(value: number): number {
+  return Math.min(
+    MAX_GENERATED_QUESTIONS,
+    Math.max(MIN_GENERATED_QUESTIONS, Math.trunc(value) || MIN_GENERATED_QUESTIONS)
+  );
+}
+
 export function buildGeneratePrompt(options: AIGenerateOptions): string {
-  const count = Math.min(20, Math.max(1, Math.trunc(options.count) || 1));
-  const typeText = options.types.map((type) => TYPE_LABELS[type]).join("、") || "选择题、判断题、解答题";
+  const count = clampGeneratedCount(options.count);
+  const typeText =
+    options.types.map((type) => TYPE_LABELS[type]).join("、") || "选择题、判断题、填空题、解答题";
+  const subject = options.subject?.trim() || "";
   return [
+    ...(subject ? ["学科：" + subject] : []),
     "主题/知识点：" + options.topic.trim(),
     "题量：" + count,
     "允许题型：" + typeText,
@@ -455,7 +570,8 @@ export function buildGeneratePrompt(options: AIGenerateOptions): string {
     "2. choice：2–4 个选项，options 使用 \"A. \"、\"B. \" 等前缀；answer 只填一个选项字母。",
     "3. judge：options 为空数组，answer 只能是“对”或“错”。",
     "4. essay：options 为空数组，answer 写参考答案，explain 写简明解析。",
-    "5. 题干不得泄露答案；不要生成重复题或只改数字的题。",
+    "5. fill：options 为空数组，answer 写唯一、简洁的标准答案，explain 写简明解析。",
+    "6. 题干不得泄露答案；不要生成重复题或只改数字的题。",
     "",
     "只返回：",
     QUESTION_JSON_EXAMPLE
@@ -543,7 +659,7 @@ export async function generateQuestions(
 ): Promise<AIQuestionResult> {
   if (!options.topic.trim()) throw new AIRequestError("请填写主题或知识点", "config");
   if (!options.types.length) throw new AIRequestError("请至少选择一种题型", "config");
-  const count = Math.min(20, Math.max(1, Math.trunc(options.count) || 1));
+  const count = clampGeneratedCount(options.count);
   const key = await requireStoredApiKey();
   const content = await requestCompletion(
     settings,
@@ -554,7 +670,9 @@ export async function generateQuestions(
     key,
     { signal }
   );
-  return parseGeneratedQuestions(content, count, options.types, "AI 生成 · " + options.topic.trim());
+  const fallbackTitle =
+    "AI 生成 · " + (options.subject?.trim() ? options.subject.trim() + " · " : "") + options.topic.trim();
+  return parseGeneratedQuestions(content, count, options.types, fallbackTitle);
 }
 
 export async function analyzeMistake(

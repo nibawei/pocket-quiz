@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import type { AISettings } from "../types";
 import type { ApiKeyState } from "../lib/aiSecrets";
-import { getAIErrorMessage, isAISettingsComplete, testAIConnection, validateAIBaseUrl } from "../lib/ai";
+import {
+  AI_PROVIDER_PRESETS,
+  getAIErrorMessage,
+  isAISettingsComplete,
+  testAIConnection,
+  validateAIBaseUrl
+} from "../lib/ai";
 
 interface AISettingsViewProps {
   settings: AISettings;
@@ -16,9 +22,19 @@ interface StatusMessage {
   text: string;
 }
 
+function detectProviderId(baseUrl: string, model: string): string {
+  const normalizedUrl = baseUrl.trim().replace(/\/+$/, "").replace(/\/chat\/completions$/, "");
+  const normalizedModel = model.trim();
+  const matched = AI_PROVIDER_PRESETS.find(
+    (preset) => preset.baseUrl === normalizedUrl && preset.model === normalizedModel
+  );
+  return matched?.id || "custom";
+}
+
 export function AISettingsView({ settings, apiKeyState, secretsReady, onSave, onClearKey }: AISettingsViewProps) {
   const [baseUrl, setBaseUrl] = useState(settings.baseUrl);
   const [model, setModel] = useState(settings.model);
+  const [providerId, setProviderId] = useState(() => detectProviderId(settings.baseUrl, settings.model));
   const [apiKey, setApiKey] = useState("");
   const [autoAnalyze, setAutoAnalyze] = useState(settings.autoAnalyzeMistakes);
   const [busy, setBusy] = useState<"saving" | "testing" | "clearing" | null>(null);
@@ -39,6 +55,14 @@ export function AISettingsView({ settings, apiKeyState, secretsReady, onSave, on
         : apiKeyState.supported
           ? "API Key 已在本页使用，但未能保存到本机；刷新后需要重新输入。"
           : "当前浏览器环境无法安全持久保存 API Key，仅在本次页面内存中使用。";
+
+  function selectProvider(id: string): void {
+    setProviderId(id);
+    const preset = AI_PROVIDER_PRESETS.find((item) => item.id === id);
+    if (!preset) return;
+    setBaseUrl(preset.baseUrl);
+    setModel(preset.model);
+  }
 
   function validateForm(): AISettings | null {
     const baseUrlError = validateAIBaseUrl(baseUrl);
@@ -136,6 +160,29 @@ export function AISettingsView({ settings, apiKeyState, secretsReady, onSave, on
           使用 OpenAI 兼容的 Chat Completions 接口。实际请求地址为 Base URL + /chat/completions；服务需允许浏览器跨域（CORS），否则请填写允许跨域的代理地址。
         </div>
 
+        <div className="field">
+          <span>服务商预设</span>
+          <div className="ai-presets">
+            {AI_PROVIDER_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className={"ai-preset" + (providerId === preset.id ? " active" : "")}
+                onClick={() => selectProvider(preset.id)}
+              >
+                {preset.name}
+              </button>
+            ))}
+            <button
+              type="button"
+              className={"ai-preset" + (providerId === "custom" ? " active" : "")}
+              onClick={() => selectProvider("custom")}
+            >
+              自定义
+            </button>
+          </div>
+        </div>
+
         <label className="field">
           <span>API Base URL</span>
           <input
@@ -145,7 +192,10 @@ export function AISettingsView({ settings, apiKeyState, secretsReady, onSave, on
             placeholder="https://api.deepseek.com/v1"
             autoComplete="off"
             spellCheck={false}
-            onChange={(event) => setBaseUrl(event.target.value)}
+            onChange={(event) => {
+              setBaseUrl(event.target.value);
+              setProviderId("custom");
+            }}
           />
         </label>
 
@@ -158,7 +208,10 @@ export function AISettingsView({ settings, apiKeyState, secretsReady, onSave, on
             placeholder="deepseek-chat"
             autoComplete="off"
             spellCheck={false}
-            onChange={(event) => setModel(event.target.value)}
+            onChange={(event) => {
+              setModel(event.target.value);
+              setProviderId("custom");
+            }}
           />
         </label>
 
@@ -175,6 +228,17 @@ export function AISettingsView({ settings, apiKeyState, secretsReady, onSave, on
           />
         </label>
         <div className="ai-key-state">{keyStatus}</div>
+        <details className="ai-key-guide">
+          <summary>如何获取 API Key？</summary>
+          <div>
+            <p><b>DeepSeek</b>：登录 platform.deepseek.com → API Keys → 创建并复制 Key。</p>
+            <p><b>通义千问</b>：登录阿里云百炼控制台 → API-KEY 管理 → 创建 Key。</p>
+            <p><b>Kimi</b>：登录 platform.moonshot.cn → API Key 管理 → 新建 Key。</p>
+            <p><b>智谱 GLM</b>：登录 bigmodel.cn → 控制台 → API Key 管理 → 新建 Key。</p>
+            <p><b>OpenAI</b>：登录 platform.openai.com → API keys → 创建 Secret Key。</p>
+            <p>Key 前后不要保留空格。如控制台提示旧 Key 已过期或已删除，请重新生成。</p>
+          </div>
+        </details>
 
         <label className="ai-check">
           <input

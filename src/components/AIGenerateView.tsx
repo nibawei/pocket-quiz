@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { AISettings } from "../types";
 import type { AIDifficulty, AIGeneratedQuestionType, AIQuestionResult } from "../lib/ai";
-import { generateQuestions, getAIErrorMessage } from "../lib/ai";
+import {
+  generateQuestions,
+  getAIErrorMessage,
+  MAX_GENERATED_QUESTIONS,
+  MIN_GENERATED_QUESTIONS
+} from "../lib/ai";
 
 interface AIGenerateViewProps {
   settings: AISettings;
@@ -12,16 +17,19 @@ interface AIGenerateViewProps {
 const typeOptions: Array<{ value: AIGeneratedQuestionType; label: string }> = [
   { value: "choice", label: "选择题" },
   { value: "judge", label: "判断题" },
-  { value: "essay", label: "解答题" }
+  { value: "essay", label: "解答题" },
+  { value: "fill", label: "填空题" }
 ];
 
 export function AIGenerateView({ settings, onCancel, onGenerated }: AIGenerateViewProps) {
+  const [subject, setSubject] = useState("");
   const [topic, setTopic] = useState("");
   const [count, setCount] = useState("5");
   const [types, setTypes] = useState<Record<AIGeneratedQuestionType, boolean>>({
     choice: true,
     judge: true,
-    essay: true
+    essay: true,
+    fill: false
   });
   const [difficulty, setDifficulty] = useState<AIDifficulty>("medium");
   const [instructions, setInstructions] = useState("");
@@ -39,8 +47,12 @@ export function AIGenerateView({ settings, onCancel, onGenerated }: AIGenerateVi
       return null;
     }
     const parsedCount = Number(count);
-    if (!Number.isInteger(parsedCount) || parsedCount < 1 || parsedCount > 20) {
-      setError("题量必须是 1–20 的整数");
+    if (
+      !Number.isInteger(parsedCount) ||
+      parsedCount < MIN_GENERATED_QUESTIONS ||
+      parsedCount > MAX_GENERATED_QUESTIONS
+    ) {
+      setError(`题量必须是 ${MIN_GENERATED_QUESTIONS}–${MAX_GENERATED_QUESTIONS} 的整数`);
       return null;
     }
     if (!typeOptions.some((option) => types[option.value])) {
@@ -64,6 +76,7 @@ export function AIGenerateView({ settings, onCancel, onGenerated }: AIGenerateVi
       const result = await generateQuestions(
         settings,
         {
+          subject: subject.trim(),
           topic: topic.trim(),
           count: parsedCount,
           types: typeOptions.filter((option) => types[option.value]).map((option) => option.value),
@@ -93,7 +106,19 @@ export function AIGenerateView({ settings, onCancel, onGenerated }: AIGenerateVi
         </div>
 
         <label className="field">
-          <span>主题 / 知识点</span>
+          <span>学科（可选）</span>
+          <input
+            id="aiSubject"
+            type="text"
+            value={subject}
+            maxLength={100}
+            placeholder="例如：高等数学、机械制图"
+            onChange={(event) => setSubject(event.target.value)}
+          />
+        </label>
+
+        <label className="field">
+          <span>知识点 / 出题范围</span>
           <input
             id="aiTopic"
             type="text"
@@ -106,12 +131,12 @@ export function AIGenerateView({ settings, onCancel, onGenerated }: AIGenerateVi
         </label>
 
         <label className="field">
-          <span>题量（1–20）</span>
+          <span>题量（{MIN_GENERATED_QUESTIONS}–{MAX_GENERATED_QUESTIONS}）</span>
           <input
             id="aiCount"
             type="number"
-            min={1}
-            max={20}
+            min={MIN_GENERATED_QUESTIONS}
+            max={MAX_GENERATED_QUESTIONS}
             step={1}
             value={count}
             onChange={(event) => setCount(event.target.value)}
@@ -143,6 +168,7 @@ export function AIGenerateView({ settings, onCancel, onGenerated }: AIGenerateVi
             <option value="easy">简单</option>
             <option value="medium">中等</option>
             <option value="hard">困难</option>
+            <option value="exam">期末/考研难度</option>
           </select>
         </label>
 
