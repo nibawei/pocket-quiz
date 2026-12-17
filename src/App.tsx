@@ -123,8 +123,15 @@ export default function App() {
       if (target.closest(".bank-more")) return;
       setMenu(null);
     };
+    const closeOnViewportChange = () => setMenu(null);
     document.addEventListener("click", closeOnOutsideClick);
-    return () => document.removeEventListener("click", closeOnOutsideClick);
+    window.addEventListener("resize", closeOnViewportChange);
+    window.visualViewport?.addEventListener("resize", closeOnViewportChange);
+    return () => {
+      document.removeEventListener("click", closeOnOutsideClick);
+      window.removeEventListener("resize", closeOnViewportChange);
+      window.visualViewport?.removeEventListener("resize", closeOnViewportChange);
+    };
   }, [menu]);
 
   function showToast(message: string): void {
@@ -226,6 +233,9 @@ export default function App() {
   function handleToggleTheme(): void {
     const next: Theme = theme === "dark" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", next);
+    document
+      .querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+      ?.setAttribute("content", next === "dark" ? "#1C1B1A" : "#FAF7F2");
     setTheme(next);
   }
 
@@ -552,9 +562,11 @@ export default function App() {
     const bank = loadBanks().find((item) => item.id === id);
     if (!bank) return;
     const rect = anchor.getBoundingClientRect();
-    const left = Math.min(rect.right - 150, window.innerWidth - 166);
+    const viewportWidth = window.visualViewport?.width ?? window.innerWidth;
+    const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
+    const left = Math.min(rect.right - 150, viewportWidth - 166);
     let top = rect.bottom + 6;
-    if (top + 120 > window.innerHeight) top = rect.top - 120;
+    if (top + 120 > viewportHeight) top = rect.top - 120;
     setMenu({ id, anchor, left: Math.max(8, left), top: Math.max(8, top) });
   }
 
