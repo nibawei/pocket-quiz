@@ -1,16 +1,18 @@
 export function LogoIcon() {
   return (
-    <svg
-      fill="none"
-      id="logoIcon"
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth="1.5"
-      viewBox="0 0 24 24"
-    >
-      <rect height="18" rx="2" width="16" x="4" y="3" />
-      <path d="M8 8h8M8 12h5M8 16l1.5 1.5L12 15" />
+    <svg fill="none" id="logoIcon" viewBox="0 0 48 48" aria-hidden="true">
+      <rect width="48" height="48" rx="12" fill="var(--primary)" />
+      <rect x="13" y="7" width="23" height="34" rx="6.5" fill="#FFFDF8" />
+      <path d="M19 15.5h11M19 21h8M19 26.5h6" stroke="#2C2C2A" strokeLinecap="round" strokeWidth="2.5" />
+      <circle cx="20" cy="34" r="4.2" fill="#81B29A" />
+      <path
+        d="M18 34.1l1.5 1.5 2.5-2.8"
+        stroke="#FFFDF8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.5"
+      />
+      <rect x="26" y="32.2" width="6.5" height="3.6" rx="1.8" fill="#E07A5F" />
     </svg>
   );
 }

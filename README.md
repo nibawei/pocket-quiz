@@ -28,8 +28,16 @@ wrangler pages deploy dist --project-name ssxc --branch main
 
 > Windows PowerShell 若提示禁止运行 `pnpm.ps1` 或 `wrangler.ps1`，对应命令改用 `pnpm.cmd` 或 `wrangler.cmd`。
 
+## Web App / PWA
+
+- 在 HTTPS 站点（或本机 `localhost`）打开后，可通过浏览器菜单「安装应用 / 添加到主屏幕」以独立窗口运行。
+- `public/manifest.webmanifest` 声明应用名称、独立显示模式、主题色以及 192/512 普通与 maskable 图标。
+- `public/sw.js` 会预缓存单文件应用外壳和图标；断网时仍可打开已加载版本，题库与错题继续保存在本机 `localStorage`。AI 请求始终直连用户配置的接口，不经过离线缓存。
+- Service Worker 仅在正式构建中注册，避免开发服务器热更新被缓存；修改缓存清单或策略后需更新 `sw.js` 中的缓存版本。
+
 ## Output Locations
 
 - `dist/index.html`：单文件生产构建，JS、CSS、JSZip、PDF.js、PDF Worker 与 KaTeX 公式字体均已内嵌；线上地址为 <https://ssxc.pages.dev>。
+- `dist/manifest.webmanifest`、`dist/sw.js`、`dist/icons/`：Web App 安装清单、离线缓存脚本和图标资源。
 - `src/`：React 组件、业务逻辑与从原页面迁移的样式。
 - `tests/`：解析、判分、错题生成与存储的单元测试。

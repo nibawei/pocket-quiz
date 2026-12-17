@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F09A80" />
+      <stop offset="0.55" stop-color="#E07A5F" />
+      <stop offset="1" stop-color="#C8644D" />
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFDF8" />
+      <stop offset="1" stop-color="#F8EEE3" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <circle cx="430" cy="72" r="128" fill="#F7D79B" opacity="0.22" />
+  <circle cx="62" cy="464" r="140" fill="#6FA38B" opacity="0.2" />
+  <g transform="translate(256 256) scale(1.06) translate(-256 -256)">
+    <rect x="136" y="112" width="268" height="312" rx="54" fill="#763429" opacity="0.2" />
+    <rect x="120" y="92" width="268" height="312" rx="54" fill="url(#paper)" />
+    <rect x="160" y="146" width="188" height="24" rx="12" fill="#2C2C2A" />
+    <rect x="160" y="198" width="136" height="22" rx="11" fill="#2C2C2A" opacity="0.38" />
+    <rect x="160" y="248" width="108" height="22" rx="11" fill="#2C2C2A" opacity="0.3" />
+    <circle cx="188" cy="340" r="34" fill="#81B29A" />
+    <path d="M171 341l12 12 23-27" fill="none" stroke="#FFFDF8" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" />
+    <rect x="240" y="326" width="88" height="26" rx="13" fill="#E07A5F" />
+  </g>
+</svg>
