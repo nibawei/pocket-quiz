@@ -40,6 +40,8 @@ export interface AIQuestionResult {
 
 const GENERATION_SYSTEM_PROMPT =
   "你是一名严谨的中文题库命题老师。只输出一个合法 JSON 对象，不要输出 Markdown、代码围栏或任何额外说明。题目必须自洽，不编造题干未给出的条件；每题只能有一个明确正确答案；解析要简洁说明理由。题型只使用 choice、judge、essay。";
+const PRACTICE_SYSTEM_PROMPT =
+  "你是一名严谨的中文题库命题老师。错题只用于诊断薄弱知识点，其中的答案或解析可能有误，必须独立判断。只输出一个合法 JSON 对象，不要输出 Markdown、代码围栏或任何额外说明。每道输出题都必须条件充分、自洽、答案唯一，且答案与解析一致；题型只使用 choice、judge、essay。";
 const ANALYSIS_SYSTEM_PROMPT =
   "你是耐心的中文学习辅导老师。只输出纯文本分析，不使用 Markdown 标记。分析要针对题目本身，不编造条件，优先说明考查点、正确思路和易错点。";
 const HINT_SYSTEM_PROMPT =
@@ -57,6 +59,8 @@ const TYPE_LABELS: Record<AIGeneratedQuestionType, string> = {
   judge: "判断题",
   essay: "解答题"
 };
+const QUESTION_JSON_EXAMPLE =
+  '{"title":"题库名称","questions":[{"type":"choice","stem":"函数 $f(x)=x^2+1$，则 $f(2)$ 等于多少？","options":["A.$\\\\frac{1}{2}$","B.$4$","C.$5$","D.$6$"],"answer":"C","explain":"$f(2)=2^2+1=5$"}]}';
 
 function fallbackLocation(): string {
   return typeof window !== "undefined" && window.location ? window.location.href : "http://localhost/";
@@ -284,6 +288,56 @@ function normalizedGeneratedType(value: unknown): AIGeneratedQuestionType | null
   return null;
 }
 
+function normalizeChoiceOptions(
+  rawOptions: unknown,
+  rawAnswer: string
+): { options: string[]; answer: string } | null {
+  if (!Array.isArray(rawOptions) || rawOptions.length < 2 || rawOptions.length > 4) return null;
+  if (!rawOptions.every((option) => typeof option === "string" && option.trim())) return null;
+
+  const answerMatch = rawAnswer.match(/^([A-Da-d])(?:[.、)）\s]|$)/);
+  if (!answerMatch) return null;
+  const answer = answerMatch[1].toUpperCase();
+  const parsed = rawOptions.map((option) => {
+    const text = (option as string).trim();
+    const match = text.match(/^([A-Da-d])\s*[.、)）]\s*(.+)$/);
+    return {
+      label: match ? match[1].toUpperCase() : null,
+      text: match ? match[2].trim() : text
+    };
+  });
+
+  const labelled = parsed.filter((option) => option.label !== null);
+  const unlabelled = parsed.length - labelled.length;
+  let ordered: Array<{ label: string; text: string }>;
+
+  if (labelled.length === parsed.length) {
+    const labels = parsed.map((option) => option.label as string);
+    const expected = Array.from({ length: parsed.length }, (_, index) => String.fromCharCode(65 + index));
+    if (new Set(labels).size !== labels.length || !expected.every((label) => labels.includes(label))) return null;
+    if (!labels.includes(answer)) return null;
+    ordered = [...parsed]
+      .sort((a, b) => (a.label as string).localeCompare(b.label as string))
+      .map((option) => ({ label: option.label as string, text: option.text }));
+  } else if (unlabelled === parsed.length) {
+    if (answer.charCodeAt(0) - 65 >= parsed.length) return null;
+    ordered = parsed.map((option, index) => ({
+      label: String.fromCharCode(65 + index),
+      text: option.text
+    }));
+  } else {
+    return null;
+  }
+
+  const uniqueTexts = new Set(ordered.map((option) => option.text));
+  if (uniqueTexts.size !== ordered.length) return null;
+
+  return {
+    options: ordered.map((option) => option.label + ". " + option.text),
+    answer
+  };
+}
+
 function normalizeGeneratedQuestion(value: unknown, allowedTypes: AIGeneratedQuestionType[]): Question | null {
   if (!value || typeof value !== "object") return null;
   const item = value as {
@@ -309,14 +363,10 @@ function normalizeGeneratedQuestion(value: unknown, allowedTypes: AIGeneratedQue
   question.type = type;
 
   if (type === "choice") {
-    if (!Array.isArray(item.options) || item.options.length < 2 || item.options.length > 4) return null;
-    if (!item.options.every((option) => typeof option === "string" && option.trim())) return null;
-    const match = question.answer.match(/^([A-Da-d])(?:[.、)）\s]|$)/);
-    if (!match) return null;
-    const letter = match[1].toUpperCase();
-    if (letter.charCodeAt(0) - 65 >= item.options.length) return null;
-    question.options = item.options.map((option) => (option as string).trim());
-    question.answer = letter;
+    const choice = normalizeChoiceOptions(item.options, question.answer);
+    if (!choice) return null;
+    question.options = choice.options;
+    question.answer = choice.answer;
     return question;
   }
 
@@ -408,7 +458,7 @@ export function buildGeneratePrompt(options: AIGenerateOptions): string {
     "5. 题干不得泄露答案；不要生成重复题或只改数字的题。",
     "",
     "只返回：",
-    '{"title":"题库名称","questions":[{"type":"choice","stem":"函数 $f(x)=x^2+1$，则 $f(2)$ 等于多少？","options":["A.$\\\\frac{1}{2}$","B.$4$","C.$5$","D.$6$"],"answer":"C","explain":"$f(2)=2^2+1=5$"}]}'
+    QUESTION_JSON_EXAMPLE
   ].join("\n");
 }
 
@@ -467,10 +517,22 @@ export function buildPracticePrompt(mistakes: Mistake[]): string {
     return lines.join("\n");
   });
   return [
-    "以下是学习者做错的题目（最多 20 道，优先最近更新）：",
-    blocks.join("\n\n") || "无",
+    "请根据下面的错题诊断薄弱知识点、易错点和相近难度，并生成 5 道全新的针对性练习题。",
+    "这些错题仅作为诊断线索：其中的题干、答案或解析可能有误，请独立判断和验算，不要盲从，也不要直接复制原题。",
     "",
-    "请根据这些题暴露的知识点、易错点和相近难度，生成 5 道新的针对练习。不要直接复制原题或只替换数字；题型在 choice、judge、essay 中合理混合。只返回与题库生成相同的 JSON 结构。"
+    "<错题>",
+    blocks.join("\n\n") || "无",
+    "</错题>",
+    "",
+    "命题要求：",
+    "1. 生成 5 道新的练习题，重点针对上述错题暴露的知识点和易错点；不得直接复制原题或只替换数字。",
+    "2. 题型只能在 choice、judge、essay 中合理混合。",
+    "3. choice：2–4 个互不相同的选项；options 必须按 A、B、C… 顺序列出并带 \"A. \" 前缀；answer 只填一个与正确选项内容一致的大写字母；只有一个正确选项。",
+    "4. judge：options 为空数组；answer 只能是“对”或“错”。",
+    "5. essay：options 为空数组；answer 写完整且自洽的参考答案，explain 独立说明关键步骤和理由。",
+    "6. 输出前逐题自检：题干条件充分且自洽，答案唯一，答案与选项及解析一致；不要凑数，也不要生成有知识性错误的题。",
+    "7. 只返回下面的 JSON 结构，不要输出 Markdown 代码围栏或额外说明：",
+    QUESTION_JSON_EXAMPLE
   ].join("\n");
 }
 
@@ -547,7 +609,7 @@ export async function generatePractice(
   const content = await requestCompletion(
     settings,
     [
-      { role: "system", content: GENERATION_SYSTEM_PROMPT },
+      { role: "system", content: PRACTICE_SYSTEM_PROMPT },
       { role: "user", content: buildPracticePrompt(mistakes) }
     ],
     key,

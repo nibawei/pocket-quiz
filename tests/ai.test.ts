@@ -288,6 +288,57 @@ describe("AI question validation", () => {
     expect(result.questions[0].stem).toBe("1+1 等于多少？");
   });
 
+  it("normalizes choice labels and keeps the answer aligned with its option text", () => {
+    const result = parseGeneratedQuestions(
+      JSON.stringify({
+        questions: [
+          {
+            type: "choice",
+            stem: "打乱编号的选择题",
+            options: ["C. 3", "A. 1", "B. 2"],
+            answer: "B",
+            explain: "第二项"
+          },
+          {
+            type: "choice",
+            stem: "无编号的选择题",
+            options: ["1", "2"],
+            answer: "B",
+            explain: "第二项"
+          }
+        ]
+      }),
+      2,
+      ["choice"],
+      "fallback"
+    );
+
+    expect(result.questions[0].options).toEqual(["A. 1", "B. 2", "C. 3"]);
+    expect(result.questions[0].answer).toBe("B");
+    expect(result.questions[1].options).toEqual(["A. 1", "B. 2"]);
+    expect(result.questions[1].answer).toBe("B");
+  });
+
+  it("rejects choices whose labels, answers, or option text are inconsistent", () => {
+    const result = parseGeneratedQuestions(
+      JSON.stringify({
+        questions: [
+          { type: "choice", stem: "重复选项", options: ["A. 1", "B. 1"], answer: "A" },
+          { type: "choice", stem: "缺号选项", options: ["A. 1", "C. 3"], answer: "A" },
+          { type: "choice", stem: "答案越界", options: ["A. 1", "B. 2"], answer: "C" },
+          { type: "choice", stem: "有效题", options: ["A. 1", "B. 2"], answer: "A" }
+        ]
+      }),
+      4,
+      ["choice"],
+      "fallback"
+    );
+
+    expect(result.questions).toHaveLength(1);
+    expect(result.questions[0].stem).toBe("有效题");
+    expect(result.warning).toContain("1 道");
+  });
+
   it("throws a parse error for invalid JSON or no valid questions", () => {
     expect(() => parseGeneratedQuestions("not json", 1, ["choice"], "fallback")).toThrow(AIRequestError);
     expect(() =>
@@ -345,5 +396,11 @@ describe("AI prompt builders", () => {
     expect(prompt).not.toContain("题目0");
     expect(prompt).not.toContain("题目0\n");
     expect(prompt).toContain("生成 5 道");
+    expect(prompt).toContain('"questions"');
+    expect(prompt).toContain('"options"');
+    expect(prompt).toContain('"answer"');
+    expect(prompt).toContain('"explain"');
+    expect(prompt).toContain("独立判断和验算");
+    expect(prompt).toContain("输出前逐题自检");
   });
 });
