@@ -8,14 +8,19 @@ vi.mock("../src/lib/aiSecrets", () => ({
 import {
   AI_PROVIDER_PRESETS,
   AIRequestError,
+  analyzeMistakeWithTags,
   buildAnalysisPrompt,
   buildChatEndpoint,
   buildGeneratePrompt,
   buildHintPrompt,
   buildPracticePrompt,
+  buildTargetedPracticePrompt,
+  classifyMistakeTagsBatch,
   generateQuestions,
   isAISettingsComplete,
   parseGeneratedQuestions,
+  parseMistakeInsight,
+  parseMistakeTagsBatch,
   requestCompletion,
   validateAIBaseUrl
 } from "../src/lib/ai";
@@ -275,6 +280,70 @@ describe("AI request client", () => {
     const [, init] = fetchMock.mock.calls[0];
     expect(init?.headers).toMatchObject({ Authorization: "Bearer stored-key" });
   });
+
+  it("merges mistake analysis and tag classification into one request", async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      jsonResponse({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                analysis: "考查知识点：导数\n正确思路：求导后代入\n易错点：符号\n复习建议：复算",
+                tags: ["#导数", "切线"]
+              })
+            }
+          }
+        ]
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await analyzeMistakeWithTags(settings, makeMistake(1), "A");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.tags).toEqual(["导数", "切线"]);
+    expect(result.analysis).toContain("正确思路");
+    const [, init] = fetchMock.mock.calls[0];
+    const body = JSON.parse(String(init?.body));
+    expect(body.messages[1].content).toContain("不要盲从已有答案");
+    expect(body.messages[1].content).toContain('"analysis"');
+    expect(body.messages[1].content).toContain('"tags"');
+  });
+
+  it("classifies multiple mistakes with one batch request", async () => {
+    const mistakes = [1, 2, 3, 4, 5, 6].map(makeMistake);
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      jsonResponse({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                items: [
+                  { id: "m1", tags: ["函数"] },
+                  { id: "m2", tags: ["导数"] },
+                  { id: "m3", tags: ["极限"] }
+                ]
+              })
+            }
+          }
+        ]
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await classifyMistakeTagsBatch(settings, mistakes);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.get("m1")).toEqual(["函数"]);
+    expect(result.get("m3")).toEqual(["极限"]);
+    const [, init] = fetchMock.mock.calls[0];
+    const prompt = JSON.parse(String(init?.body)).messages[1].content as string;
+    expect(prompt).toContain("ID：m1");
+    expect(prompt).toContain("ID：m2");
+    expect(prompt).toContain("ID：m3");
+    expect(prompt).toContain("ID：m5");
+    expect(prompt).not.toContain("ID：m6");
+  });
 });
 
 describe("AI question validation", () => {
@@ -418,6 +487,54 @@ describe("AI question validation", () => {
       )
     ).toThrow(AIRequestError);
   });
+
+  it("repairs common model JSON issues instead of forcing another request", () => {
+    const content =
+      '{"title":"题库","questions":[{"type":"fill","stem":"水的化学式是____","options":[],"answer":"H₂O","explain":"第一行\n第二行",},]}';
+    const result = parseGeneratedQuestions(content, 1, ["fill"], "fallback");
+    expect(result.questions[0].explain).toBe("第一行\n第二行");
+  });
+
+  it("deduplicates equivalent stems and drops placeholder answers", () => {
+    const result = parseGeneratedQuestions(
+      JSON.stringify({
+        questions: [
+          validQuestion(),
+          { ...validQuestion(), stem: "1 + 1 等于多少?" },
+          { type: "essay", stem: "简述定义", options: [], answer: "略", explain: "略" }
+        ]
+      }),
+      3,
+      ["choice", "essay"],
+      "fallback"
+    );
+    expect(result.questions).toHaveLength(1);
+    expect(result.warning).toContain("1 道");
+  });
+
+  it("rejects unusable analysis payloads and accepts plain-text fallbacks", () => {
+    expect(parseMistakeInsight("考查知识点：函数\n正确思路：代入")).toEqual({
+      analysis: "考查知识点：函数\n正确思路：代入",
+      tags: []
+    });
+    expect(() => parseMistakeInsight('{"tags":["函数"]}')).toThrow(AIRequestError);
+  });
+
+  it("only keeps batch tags for requested mistake IDs", () => {
+    const mistakes = [makeMistake(1), makeMistake(2)];
+    const result = parseMistakeTagsBatch(
+      JSON.stringify({
+        items: [
+          { id: "m1", tags: ["#函数", "函数", "导数"] },
+          { id: "m1", tags: ["重复"] },
+          { id: "unknown", tags: ["不应接收"] },
+          { id: "m2", tags: [] }
+        ]
+      }),
+      mistakes
+    );
+    expect(Array.from(result.entries())).toEqual([["m1", ["函数", "导数"]]]);
+  });
 });
 
 describe("AI prompt builders", () => {
@@ -431,9 +548,12 @@ describe("AI prompt builders", () => {
     });
     expect(prompt).toContain("二次函数");
     expect(prompt).toContain("题量：3");
+    expect(prompt).toContain("恰好包含 3 道");
     expect(prompt).toContain("选择题、判断题");
     expect(prompt).toContain("困难");
     expect(prompt).toContain("侧重基础概念");
+    expect(prompt).toContain("每题先独立求解");
+    expect(prompt).toContain("至少覆盖每种允许题型");
     expect(prompt).toContain('"questions"');
     expect(prompt).toContain("函数 $f(x)=x^2+1$，则 $f(2)$ 等于多少？");
     expect(prompt).toContain('"explain":"$f(2)=2^2+1=5$"');
@@ -455,7 +575,36 @@ describe("AI prompt builders", () => {
     expect(prompt).toContain("题量：30");
     expect(prompt).toContain("允许题型：填空题");
     expect(prompt).toContain("期末/考研难度");
+    expect(prompt).toContain("恰好包含 30 道");
     expect(prompt).toContain("fill：options 为空数组");
+    const example = JSON.parse(prompt.split("\n").pop() || "");
+    expect(example.questions[0].type).toBe("fill");
+    expect(example.questions[0].options).toEqual([]);
+  });
+
+  it("uses a parseable, type-matched JSON example for every requested question type", () => {
+    for (const type of ["choice", "judge", "essay", "fill"] as const) {
+      const prompt = buildGeneratePrompt({
+        topic: "测试主题",
+        count: 1,
+        types: [type],
+        difficulty: "medium",
+        instructions: ""
+      });
+      const example = JSON.parse(prompt.split("\n").pop() || "");
+      expect(example.questions[0].type).toBe(type);
+    }
+  });
+
+  it("shows a valid targeted-practice JSON example instead of a type union placeholder", () => {
+    const prompt = buildTargetedPracticePrompt(
+      [{ key: "slot-1", sourceIds: ["m1"] }],
+      [makeMistake(1)]
+    );
+    const exampleLine = prompt.split("\n").find((line) => line.startsWith('{"items"'));
+    const example = JSON.parse(exampleLine || "");
+    expect(example.items[0].question.type).toBe("choice");
+    expect(example.items[0].question.options).toHaveLength(2);
   });
 
   it("separates the answer from the explanation for mistake analysis", () => {
@@ -463,6 +612,7 @@ describe("AI prompt builders", () => {
     expect(prompt).toContain("正确答案：B");
     expect(prompt).toContain("已有解析：测试解析");
     expect(prompt).toContain("用户作答（如有）：A");
+    expect(prompt).toContain("不要盲从已有答案");
     expect(prompt).toContain("易错点");
   });
 

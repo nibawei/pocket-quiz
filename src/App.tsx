@@ -17,11 +17,13 @@ import { BankMenu } from "./components/BankMenu";
 import type { AIQuestionResult } from "./lib/ai";
 import type { ApiKeyState } from "./lib/aiSecrets";
 import {
-  analyzeMistake,
+  analyzeMistakeWithTags,
   classifyMistakeTags,
+  classifyMistakeTagsBatch,
   generateHint,
   getAIErrorMessage,
-  isAISettingsComplete
+  isAISettingsComplete,
+  MAX_MISTAKE_TAG_BATCH
 } from "./lib/ai";
 import { clearApiKey, getApiKeyState, loadApiKey, setApiKey } from "./lib/aiSecrets";
 import { download, uid } from "./lib/utils";
@@ -149,14 +151,17 @@ export default function App() {
   useEffect(() => {
     if (!aiReady) return;
     void (async () => {
-      for (const mistake of loadMistakes().map((item) => ensureMistakeTags(item))) {
-        if (
-          mistake.tagsSource === "topic" &&
-          !tagAttemptedRef.current.has(mistake.id) &&
-          !taggingRef.current.has(mistake.id)
-        ) {
-          await runMistakeTagging(mistake.id, false);
-        }
+      const pendingIds = loadMistakes()
+        .map((item) => ensureMistakeTags(item))
+        .filter(
+          (mistake) =>
+            mistake.tagsSource === "topic" &&
+            !tagAttemptedRef.current.has(mistake.id) &&
+            !taggingRef.current.has(mistake.id)
+        )
+        .map((mistake) => mistake.id);
+      for (let index = 0; index < pendingIds.length; index += MAX_MISTAKE_TAG_BATCH) {
+        await runMistakeTaggingBatch(pendingIds.slice(index, index + MAX_MISTAKE_TAG_BATCH));
       }
     })();
     // Only scan when AI availability changes; new mistakes trigger tagging directly.
@@ -355,11 +360,10 @@ export default function App() {
       return;
     }
     showToast(result.resetExisting ? "已按原题目 ID 重新加入，掌握分清零" : "已加入错题本");
-    if (result.mistake.tagsSource === "topic") {
-      void runMistakeTagging(result.mistake.id, false);
-    }
     if (aiReady && aiSettings.autoAnalyzeMistakes) {
       void runMistakeAnalysis(result.mistake.id, picked, false);
+    } else if (result.mistake.tagsSource === "topic") {
+      void runMistakeTagging(result.mistake.id, false);
     }
   }
 
@@ -579,28 +583,89 @@ export default function App() {
     if (!aiReady || analyzingRef.current.has(id)) return;
     const current = loadMistakes().find((item) => item.id === id);
     if (!current) return;
+    const normalized = ensureMistakeTags(current);
+    const shouldUpdateTags = normalized.tagsSource === "topic";
+    if (!manual && shouldUpdateTags && taggingRef.current.has(id)) return;
+    const ownsTagging = shouldUpdateTags && !taggingRef.current.has(id);
     analyzingRef.current.add(id);
+    if (ownsTagging) taggingRef.current.add(id);
     setAnalyzingMistakeIds(new Set(analyzingRef.current));
+    if (ownsTagging) setTaggingMistakeIds(new Set(taggingRef.current));
     try {
-      const analysis = await analyzeMistake(aiSettings, current, picked);
+      const insight = await analyzeMistakeWithTags(aiSettings, normalized, picked);
       const latest = loadMistakes();
       const index = latest.findIndex((item) => item.id === id);
       if (index >= 0) {
         const next = latest.slice();
-        next[index] = { ...next[index], aiAnalysis: analysis, aiAnalysisAt: Date.now() };
+        let updated = ensureMistakeTags({
+          ...next[index],
+          aiAnalysis: insight.analysis,
+          aiAnalysisAt: Date.now()
+        });
+        if (ownsTagging && updated.tagsSource === "topic" && insight.tags.length) {
+          updated = replaceMistakeTags(updated, insight.tags, "ai");
+        }
+        next[index] = updated;
         commitMistakes(next);
+        if (ownsTagging) tagAttemptedRef.current.add(id);
         if (manual) showToast("AI 解析已生成");
       }
     } catch (error) {
+      if (ownsTagging) tagAttemptedRef.current.add(id);
       showToast("AI 解析失败：" + getAIErrorMessage(error));
     } finally {
       analyzingRef.current.delete(id);
       setAnalyzingMistakeIds(new Set(analyzingRef.current));
+      if (ownsTagging) {
+        taggingRef.current.delete(id);
+        setTaggingMistakeIds(new Set(taggingRef.current));
+      }
     }
   }
 
   function handleAnalyzeMistake(id: string): void {
     void runMistakeAnalysis(id, undefined, true);
+  }
+
+  async function runMistakeTaggingBatch(ids: string[]): Promise<void> {
+    if (!aiReady || !ids.length) return;
+    const byId = new Map(loadMistakes().map((item) => [item.id, item]));
+    const selected = ids
+      .filter((id) => !taggingRef.current.has(id))
+      .map((id) => byId.get(id))
+      .filter((item): item is Mistake => !!item)
+      .map((item) => ensureMistakeTags(item))
+      .filter((item) => item.tagsSource === "topic")
+      .slice(0, MAX_MISTAKE_TAG_BATCH);
+    if (!selected.length) return;
+
+    const selectedIds = selected.map((item) => item.id);
+    selectedIds.forEach((id) => taggingRef.current.add(id));
+    setTaggingMistakeIds(new Set(taggingRef.current));
+    try {
+      const result = await classifyMistakeTagsBatch(aiSettings, selected);
+      const latest = loadMistakes();
+      const next = latest.slice();
+      let changed = false;
+      selectedIds.forEach((id) => {
+        const index = next.findIndex((item) => item.id === id);
+        if (index < 0) return;
+        const current = ensureMistakeTags(next[index]);
+        const tags = result.get(id);
+        if (!tags?.length || current.tagsSource !== "topic") return;
+        next[index] = replaceMistakeTags(current, tags, "ai");
+        changed = true;
+      });
+      if (changed) commitMistakes(next);
+    } catch {
+      // Automatic background classification is best-effort; explicit actions surface errors.
+    } finally {
+      selectedIds.forEach((id) => {
+        tagAttemptedRef.current.add(id);
+        taggingRef.current.delete(id);
+      });
+      setTaggingMistakeIds(new Set(taggingRef.current));
+    }
   }
 
   async function runMistakeTagging(id: string, manual = false): Promise<void> {

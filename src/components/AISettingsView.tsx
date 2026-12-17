@@ -247,7 +247,7 @@ export function AISettingsView({ settings, apiKeyState, secretsReady, onSave, on
             checked={autoAnalyze}
             onChange={(event) => setAutoAnalyze(event.target.checked)}
           />
-          <span>加入错题后自动解析（会产生模型调用）</span>
+          <span>加入错题后自动解析（同时整理分类标签，仅需一次模型调用）</span>
         </label>
 
         {message && <div className={"ai-message " + message.kind}>{message.text}</div>}
