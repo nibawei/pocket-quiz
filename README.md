@@ -2,7 +2,7 @@
 
 ## Purpose
 
-React 19 + TypeScript + Vite 重构版。保留原单文件页面的界面与功能：支持导入 TXT / Markdown / Word(.docx) / PDF / JSON 题目，也可在首页点「输入文本」直接粘贴题目文本或 JSON 解析；题干、选项、答案与解析支持 LaTeX 公式（KaTeX，`$...$` / `$$...$$`）。选择题自动判分，错题可一键收入错题本并导出 JSON，答题进度与题库保存在浏览器 `localStorage`（沿用 `webQuizBank` / `webMistakes` / `webSubjects` / `webQuizProgress`）。核心功能无需账号、后端或联网；启用 AI 功能时需访问用户配置的 OpenAI 兼容接口，AI 设置页提供常见服务商预设，API Key 加密保存在本机浏览器。AI 配置与安全说明见 [docs/ai.md](docs/ai.md)。生产构建仍输出单个 HTML 文件。
+React 19 + TypeScript + Vite 重构版。保留原单文件页面的界面与功能：支持导入 TXT / Markdown / Word(.docx) / PDF / JSON 题目，也可在首页点「输入文本」直接粘贴题目文本或 JSON 解析；题干、选项、答案与解析支持 LaTeX 公式（KaTeX，`$...$` / `$$...$$`）。选择题自动判分，错题可一键收入错题本并导出 JSON，答题进度与题库保存在浏览器 `localStorage`（沿用 `webQuizBank` / `webMistakes` / `webSubjects` / `webQuizProgress`）。错题练习可自由选择源错题、按槽位生成新题，并把首次答对所得分数通过本地 IndexedDB 事务累计到 100 分掌握；重答不计分。错题会由 AI 自动生成知识点标签，没有 AI 或识别失败时使用所在练习主题。核心功能无需账号、后端或联网；启用 AI 功能时需访问用户配置的 OpenAI 兼容接口，AI 设置页提供常见服务商预设，API Key 加密保存在本机浏览器。AI 配置与安全说明见 [docs/ai.md](docs/ai.md)。生产构建仍输出单个 HTML 文件。
 
 ## Run / Build Commands
 

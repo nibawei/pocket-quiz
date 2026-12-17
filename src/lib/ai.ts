@@ -1,6 +1,17 @@
-import type { AISettings, Mistake, Question, QuestionType } from "../types";
+import type {
+  AISettings,
+  Mistake,
+  PracticeDraftItem,
+  PracticePlanSlot,
+  Question,
+  QuestionType
+} from "../types";
 import { loadApiKey } from "./aiSecrets";
 import { normalizeQ } from "./parser";
+import { ensureQuestionId } from "./questionIdentity";
+import { MAX_PRACTICE_BATCH, normalizePracticePoints } from "./mistakePractice";
+import { MAX_AI_MISTAKE_TAGS, normalizeMistakeTags } from "./mistakeTags";
+import { uid } from "./utils";
 
 export interface AIMessage {
   role: "system" | "user";
@@ -98,6 +109,8 @@ const PRACTICE_SYSTEM_PROMPT =
   "你是一名严谨的中文题库命题老师。错题只用于诊断薄弱知识点，其中的答案或解析可能有误，必须独立判断。只输出一个合法 JSON 对象，不要输出 Markdown、代码围栏或任何额外说明。每道输出题都必须条件充分、自洽、答案唯一，且答案与解析一致；题型只使用 choice、judge、essay。";
 const ANALYSIS_SYSTEM_PROMPT =
   "你是耐心的中文学习辅导老师。只输出纯文本分析，不使用 Markdown 标记。分析要针对题目本身，不编造条件，优先说明考查点、正确思路和易错点。";
+const MISTAKE_TAGS_SYSTEM_PROMPT =
+  "你是严谨的题库分类助手。根据题目、答案与已有解析归纳真正考查的知识点标签，例如“函数”“导数”“极限”“文言实词”。只输出合法 JSON 对象，不要 Markdown 或额外说明，不确定时不要编造。";
 const HINT_SYSTEM_PROMPT =
   "你是采用苏格拉底式提问的中文辅导老师。只输出一条纯文本提示，不要使用 Markdown；不要直接说出正确答案、正确选项字母或最终结论。提示应引导学生自己思考关键概念或下一步，最多两句话、约 80 字以内，语气鼓励。";
 const TEST_SYSTEM_PROMPT = "你是连接测试助手，只回复 OK。";
@@ -696,6 +709,54 @@ export async function analyzeMistake(
   return analysis;
 }
 
+export function buildMistakeTagsPrompt(mistake: Mistake): string {
+  const note = splitMistakeNote(mistake.note || "");
+  return [
+    "请为下面这道错题生成 1–" + MAX_AI_MISTAKE_TAGS + " 个分类标签。",
+    "学科：" + (mistake.subject || "未分类"),
+    "所在练习主题：" + (mistake.practiceTopic || mistake.source || "未分类"),
+    "题目：" + imageText(mistake.ocrText || "", 1800),
+    "答案：" + imageText(note.answer, 600),
+    "解析：" + imageText(mistake.aiAnalysis || note.explain, 1000),
+    "",
+    "规则：",
+    "1. 标签应是具体知识点或题型，如“函数”“导数”“三角函数”“概率分布”，不要只写“数学”“考试”等泛称。",
+    "2. 只使用题干和解析能够支持的标签；信息不足时可使用所在练习主题。",
+    "3. 每个标签 2–12 个字，去掉 #，不重复，返回 1–5 个。",
+    '4. 只返回：{"tags":["标签1","标签2"]}'
+  ].join("\n");
+}
+
+export async function classifyMistakeTags(
+  settings: AISettings,
+  mistake: Mistake,
+  signal?: AbortSignal
+): Promise<string[]> {
+  const key = await requireStoredApiKey();
+  const content = await requestCompletion(
+    settings,
+    [
+      { role: "system", content: MISTAKE_TAGS_SYSTEM_PROMPT },
+      { role: "user", content: buildMistakeTagsPrompt(mistake) }
+    ],
+    key,
+    { signal }
+  );
+  return parseMistakeTags(content);
+}
+
+export function parseMistakeTags(content: string): string[] {
+  const parsed = extractJsonValue(content);
+  const rawTags = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === "object" && Array.isArray((parsed as { tags?: unknown }).tags)
+      ? (parsed as { tags: unknown[] }).tags
+      : null;
+  const tags = normalizeMistakeTags(rawTags, MAX_AI_MISTAKE_TAGS);
+  if (!tags.length) throw new AIRequestError("AI 没有返回可用的分类标签", "parse");
+  return tags;
+}
+
 export async function generateHint(
   settings: AISettings,
   question: Question,
@@ -737,6 +798,168 @@ export async function generatePractice(
   const fallbackTitle = "错题针对练习 · " + (today.getMonth() + 1) + "月" + today.getDate() + "日";
   const result = parseGeneratedQuestions(content, 5, ["choice", "judge", "essay"], fallbackTitle);
   return { ...result, title: fallbackTitle };
+}
+
+const TARGETED_PRACTICE_SYSTEM_PROMPT =
+  "你是严谨的中文题库命题老师。错题只用于诊断薄弱知识点，答案或解析可能有误，必须独立判断和验算。根据用户给定的每个练习槽位及其源错题 ID，为每个槽位生成一道全新题目，不得复制原题或只替换数字。只输出合法 JSON 对象，不要 Markdown、代码围栏或额外说明。每题条件充分、自洽、答案唯一，答案与解析一致。题型只能使用 choice、judge、fill、essay。";
+
+export function buildTargetedPracticePrompt(slots: PracticePlanSlot[], mistakes: Mistake[]): string {
+  const byId = new Map(mistakes.map((mistake) => [mistake.id, mistake]));
+  const slotText = slots.map((slot, index) => {
+    const sourceLines = slot.sourceIds.map((sourceId) => {
+      const mistake = byId.get(sourceId);
+      if (!mistake) return "ID " + sourceId + "：源题不存在";
+      return [
+        "ID " + mistake.id,
+        "学科：" + (mistake.subject || "未分类"),
+        ...(mistake.tags?.length ? ["分类标签：" + mistake.tags.join("、")] : []),
+        "题目：" + imageText(mistake.ocrText || "", 900),
+        "答案与解析：" + imageText(mistake.note || "无", 500),
+        ...(mistake.aiAnalysis ? ["AI 解析：" + imageText(mistake.aiAnalysis, 400)] : [])
+      ].join("\n");
+    });
+    return [
+      "【槽位 " + slot.key + "（第 " + (index + 1) + " 题）】",
+      sourceLines.join("\n\n")
+    ].join("\n");
+  });
+
+  return [
+    "请严格按照下面槽位逐题生成。不得增加、删除、合并槽位，也不得增删或替换 sourceIds。",
+    "points 为每个源错题本次答对后建议增加的掌握分，必须是 1–100 的整数。通常建议不超过 30 分，但可依据薄弱程度、难度和关联强度调整。",
+    "",
+    "<槽位>",
+    slotText.join("\n\n"),
+    "</槽位>",
+    "",
+    "返回结构必须是：",
+    '{"items":[{"key":"槽位 key","sourceIds":["必须原样回传"],"points":[{"sourceId":"必须原样回传","points":20}],"question":{"type":"choice|judge|fill|essay","stem":"题干","options":[],"answer":"答案","explain":"解析"}}]}',
+    "",
+    "规则：",
+    "1. options 用 A.、B. 等前缀；选择题 answer 只填一个大写选项字母，判断、填空和解答题 options 为空数组。",
+    "2. 每个 points 项必须与 sourceIds 一一对应。",
+    "3. 每个槽位恰好返回一题，items 数量和 key 与输入完全一致。"
+  ].join("\n");
+}
+
+function validSourcePointEntries(value: unknown, sourceIds: string[]): Record<string, number> | null {
+  if (!Array.isArray(value) || value.length !== sourceIds.length) return null;
+  const entries = value.map((entry) => {
+    if (!entry || typeof entry !== "object") return null;
+    const item = entry as { sourceId?: unknown; points?: unknown };
+    if (typeof item.sourceId !== "string" || !sourceIds.includes(item.sourceId)) return null;
+    return { sourceId: item.sourceId, points: normalizePracticePoints(item.points) };
+  });
+  if (entries.some((entry) => entry === null)) return null;
+  const valid = entries as Array<{ sourceId: string; points: number }>;
+  if (new Set(valid.map((entry) => entry.sourceId)).size !== sourceIds.length) return null;
+  return Object.fromEntries(valid.map((entry) => [entry.sourceId, entry.points]));
+}
+
+export function parseTargetedPractice(
+  content: string,
+  slots: PracticePlanSlot[],
+  mistakes: Mistake[]
+): PracticeDraftItem[] {
+  const parsed = extractJsonValue(content);
+  if (!parsed || typeof parsed !== "object" || !Array.isArray((parsed as { items?: unknown }).items)) {
+    throw new AIRequestError("AI 返回内容缺少 items，请重试", "parse");
+  }
+  const rawItems = (parsed as { items: unknown[] }).items;
+  if (rawItems.length !== slots.length) {
+    throw new AIRequestError("AI 返回的题目数量与练习槽位不一致，请重试", "parse");
+  }
+
+  const byId = new Map(mistakes.map((mistake) => [mistake.id, mistake]));
+  const slotByKey = new Map(slots.map((slot) => [slot.key, slot]));
+  const seenKeys = new Set<string>();
+  const output: PracticeDraftItem[] = [];
+
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== "object") throw new AIRequestError("AI 返回了无效题目，请重试", "parse");
+    const item = raw as {
+      key?: unknown;
+      sourceIds?: unknown;
+      points?: unknown;
+      question?: unknown;
+    };
+    const key = typeof item.key === "string" ? item.key : "";
+    const slot = slotByKey.get(key);
+    if (!slot || seenKeys.has(key) || !Array.isArray(item.sourceIds)) {
+      throw new AIRequestError("AI 返回了未预定或重复的练习槽位，请重试", "parse");
+    }
+    seenKeys.add(key);
+    const sourceIds = item.sourceIds.map((value) => String(value));
+    if (
+      sourceIds.length !== slot.sourceIds.length ||
+      new Set(sourceIds).size !== sourceIds.length ||
+      !slot.sourceIds.every((sourceId) => sourceIds.includes(sourceId))
+    ) {
+      throw new AIRequestError("AI 改动了练习槽位的源错题 ID，请重试", "parse");
+    }
+    const question = normalizeGeneratedQuestion(item.question, ["choice", "judge", "fill", "essay"]);
+    if (!question) throw new AIRequestError("AI 返回的题目无法解析，请重试", "parse");
+    const points = validSourcePointEntries(item.points, sourceIds);
+    if (!points) throw new AIRequestError("AI 返回的分值或源 ID 不完整，请重试", "parse");
+
+    const sources = sourceIds.map((sourceId) => {
+      const mistake = byId.get(sourceId);
+      if (!mistake) throw new AIRequestError("生成期间源错题已不可用，请重新生成", "parse");
+      return {
+        id: mistake.id,
+        questionId: mistake.questionId || mistake.id,
+        stem: (mistake.ocrText || "").slice(0, 280),
+        subject: mistake.subject || "未分类",
+        mastered: !!mistake.mastered
+      };
+    });
+    output.push({
+      id: uid(),
+      question: ensureQuestionId(question),
+      title: "错题练习",
+      sources,
+      allocations: sources.map((source) => ({
+        sourceId: source.id,
+        points: source.mastered ? 0 : points[source.id],
+        cycle: 1
+      })),
+      aiSuggestedPoints: true
+    });
+  }
+
+  return output;
+}
+
+export async function generateTargetedPractice(
+  settings: AISettings,
+  slots: PracticePlanSlot[],
+  mistakes: Mistake[],
+  signal?: AbortSignal
+): Promise<PracticeDraftItem[]> {
+  if (!slots.length || slots.length > MAX_PRACTICE_BATCH) {
+    throw new AIRequestError("每批需要 1–" + MAX_PRACTICE_BATCH + " 个练习槽位", "config");
+  }
+  const availableIds = new Set(mistakes.map((mistake) => mistake.id));
+  if (
+    slots.some(
+      (slot) =>
+        !slot.sourceIds.length ||
+        slot.sourceIds.some((sourceId) => !availableIds.has(sourceId))
+    )
+  ) {
+    throw new AIRequestError("每个槽位至少关联一道当前可用的源错题", "config");
+  }
+  const key = await requireStoredApiKey();
+  const content = await requestCompletion(
+    settings,
+    [
+      { role: "system", content: TARGETED_PRACTICE_SYSTEM_PROMPT },
+      { role: "user", content: buildTargetedPracticePrompt(slots, mistakes) }
+    ],
+    key,
+    { signal }
+  );
+  return parseTargetedPractice(content, slots, mistakes);
 }
 
 export async function testAIConnection(

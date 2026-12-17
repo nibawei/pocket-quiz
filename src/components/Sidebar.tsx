@@ -12,6 +12,7 @@ interface SidebarProps {
 const tabs: Array<{ key: Tab; label: string; icon: ReactNode }> = [
   { key: "home", label: "小测", icon: <QuizIcon /> },
   { key: "mistakes", label: "错题本", icon: <MistakeBookIcon /> },
+  { key: "practice", label: "错题练习", icon: <SparklesIcon /> },
   { key: "format", label: "格式说明", icon: <InfoIcon /> },
   { key: "ai", label: "AI 设置", icon: <SparklesIcon /> }
 ];

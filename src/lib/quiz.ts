@@ -1,5 +1,6 @@
 import type { Mistake, Progress, Question, QuizState } from "../types";
-import { uid } from "./utils";
+import { ensureMistakeIdentity, ensureQuestionId } from "./questionIdentity";
+import { ensureMistakeTags } from "./mistakeTags";
 
 const EBB_DAYS = [0, 1, 2, 4, 7, 15];
 
@@ -41,7 +42,9 @@ export function createMistake(
   subjects: string[],
   now = Date.now()
 ): Mistake {
+  const identifiedQuestion = ensureQuestionId(question);
   const subject = (subjects && subjects[0]) || "未分类";
+  const practiceTopic = bankName.trim() || "错题练习";
   const maxNumber = existing.reduce((max, item) => {
     if ((item.subject || "未分类") !== subject || !item.code) return max;
     const value = parseInt(String(item.code).split(/\s+/).pop() || "", 10);
@@ -61,11 +64,14 @@ export function createMistake(
     .join("\n");
 
   return {
-    id: uid(),
+    id: identifiedQuestion.id!,
+    questionId: identifiedQuestion.id!,
     images: [],
     ocrText: stem + options,
     subject,
-    tags: [],
+    tags: [practiceTopic],
+    practiceTopic,
+    tagsSource: "topic",
     difficulty: 1,
     createdAt: now,
     stage: 0,
@@ -80,4 +86,73 @@ export function createMistake(
     updatedAt: now,
     source: "随身小测网页版" + (bankName ? " · " + bankName : "")
   };
+}
+
+export interface AddMistakeResult {
+  mistakes: Mistake[];
+  mistake: Mistake;
+  resetExisting: boolean;
+}
+
+/**
+ * Adding the same question always resolves to its existing mistake identity.
+ * A new add operation clears mastery and practice score, while question content
+ * and the stable IDs are retained.
+ */
+export function addOrRelearnMistake(
+  question: Question,
+  bankName: string,
+  existing: Mistake[],
+  subjects: string[],
+  now = Date.now()
+): AddMistakeResult {
+  const identifiedQuestion = ensureQuestionId(question);
+  const index = existing.findIndex((item) => {
+    const identified = ensureMistakeIdentity(item);
+    return identified.questionId === identifiedQuestion.id || identified.id === identifiedQuestion.id;
+  });
+
+  if (index >= 0) {
+    const current = ensureMistakeTags(ensureMistakeIdentity(existing[index]), now);
+    const practiceTopic = bankName.trim() || current.practiceTopic || "错题练习";
+    const updated: Mistake = {
+      ...current,
+      ocrText: buildMistakeText(identifiedQuestion),
+      note: buildMistakeNote(identifiedQuestion),
+      updatedAt: now,
+      mastered: false,
+      practiceScore: 0,
+      practiceTopic,
+      tags: current.tagsSource === "topic" ? [practiceTopic] : current.tags,
+      tagsUpdatedAt: current.tagsSource === "topic" ? now : current.tagsUpdatedAt
+    };
+    return {
+      mistakes: existing.map((item, itemIndex) => (itemIndex === index ? updated : item)),
+      mistake: updated,
+      resetExisting: true
+    };
+  }
+
+  const normalizedExisting = existing.map((item) => ensureMistakeTags(ensureMistakeIdentity(item), now));
+  const mistake = createMistake(identifiedQuestion, bankName, normalizedExisting, subjects, now);
+  return {
+    mistakes: [...normalizedExisting, mistake],
+    mistake,
+    resetExisting: false
+  };
+}
+
+function buildMistakeText(question: Question): string {
+  const stem = (question.stem || "").trim();
+  if (question.type !== "choice" || !question.options?.length) return stem;
+  return stem + "\n" + question.options.map((option) => String(option).trim()).join("\n");
+}
+
+function buildMistakeNote(question: Question): string {
+  return [
+    question.answer ? "答案：" + question.answer.trim() : "",
+    question.explain ? "解析：" + question.explain.trim() : ""
+  ]
+    .filter(Boolean)
+    .join("\n");
 }

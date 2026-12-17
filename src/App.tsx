@@ -11,11 +11,18 @@ import { QuizView } from "./components/QuizView";
 import { ResultView } from "./components/ResultView";
 import { MistakeBook } from "./components/MistakeBook";
 import { MistakeEditor } from "./components/MistakeEditor";
+import { MistakePracticeView } from "./components/MistakePracticeView";
 import { FormatView } from "./components/FormatView";
 import { BankMenu } from "./components/BankMenu";
 import type { AIQuestionResult } from "./lib/ai";
 import type { ApiKeyState } from "./lib/aiSecrets";
-import { analyzeMistake, generateHint, getAIErrorMessage, isAISettingsComplete } from "./lib/ai";
+import {
+  analyzeMistake,
+  classifyMistakeTags,
+  generateHint,
+  getAIErrorMessage,
+  isAISettingsComplete
+} from "./lib/ai";
 import { clearApiKey, getApiKeyState, loadApiKey, setApiKey } from "./lib/aiSecrets";
 import { download, uid } from "./lib/utils";
 import {
@@ -31,7 +38,18 @@ import {
 } from "./lib/storage";
 import { extractDocx, extractPdf } from "./lib/extractors";
 import { looksLikeJsonImport, parseJsonQuestions, parseText } from "./lib/parser";
-import { createMistake, isCorrect, toProgress } from "./lib/quiz";
+import { addOrRelearnMistake, isCorrect, toProgress } from "./lib/quiz";
+import {
+  ensureBankQuestionIds,
+  ensureMistakeIdentity,
+  ensureMistakeIdentities,
+  ensureQuestionId
+} from "./lib/questionIdentity";
+import { markPracticeSourcesDeleted, resetPracticeSource } from "./lib/mistakePracticeStore";
+import {
+  ensureMistakeTags,
+  replaceMistakeTags
+} from "./lib/mistakeTags";
 
 interface BankMenuState {
   id: string;
@@ -51,7 +69,7 @@ function createQuiz(bank: Bank): QuizState {
   return {
     bankId: bank.id,
     name: bank.name,
-    list: bank.questions.slice(),
+    list: bank.questions.map(ensureQuestionId),
     idx: 0,
     correct: 0,
     wrong: 0,
@@ -64,8 +82,10 @@ function createQuiz(bank: Bank): QuizState {
 }
 
 export default function App() {
-  const [banks, setBanks] = useState<Bank[]>(() => loadBanks());
-  const [mistakes, setMistakes] = useState<Mistake[]>(() => loadMistakes());
+  const [banks, setBanks] = useState<Bank[]>(() => ensureBankQuestionIds(loadBanks()));
+  const [mistakes, setMistakes] = useState<Mistake[]>(() =>
+    loadMistakes().map((mistake) => ensureMistakeTags(ensureMistakeIdentity(mistake)))
+  );
   const [progress, setProgress] = useState<Progress | null>(() => loadProgress());
   const [tab, setTab] = useState<Tab>("home");
   const [theme, setTheme] = useState<Theme>("light");
@@ -78,7 +98,9 @@ export default function App() {
   const [aiGenerateOpen, setAIGenerateOpen] = useState(false);
   const [aiHint, setAIHint] = useState<AIHintState | null>(null);
   const [analyzingMistakeIds, setAnalyzingMistakeIds] = useState<Set<string>>(() => new Set());
+  const [taggingMistakeIds, setTaggingMistakeIds] = useState<Set<string>>(() => new Set());
   const [editingMistakeId, setEditingMistakeId] = useState<string | null>(null);
+  const [practiceSelectedIds, setPracticeSelectedIds] = useState<string[]>([]);
   const [menu, setMenu] = useState<BankMenuState | null>(null);
   const [toastText, setToastText] = useState("");
   const [toastVisible, setToastVisible] = useState(false);
@@ -87,6 +109,9 @@ export default function App() {
   const toastTimer = useRef<number | undefined>(undefined);
   const hintAbortRef = useRef<AbortController | null>(null);
   const analyzingRef = useRef<Set<string>>(new Set());
+  const taggingRef = useRef<Set<string>>(new Set());
+  const tagAttemptedRef = useRef<Set<string>>(new Set());
+  const addingWrongRef = useRef(false);
   const aiReady = secretsReady && apiKeyState.hasKey && isAISettingsComplete(aiSettings);
 
   useEffect(() => {
@@ -94,6 +119,13 @@ export default function App() {
       window.clearTimeout(toastTimer.current);
       hintAbortRef.current?.abort();
     };
+  }, []);
+
+  useEffect(() => {
+    saveBanks(banks);
+    saveMistakes(mistakes);
+    // Persist identities generated while migrating legacy banks and mistakes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -113,6 +145,23 @@ export default function App() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!aiReady) return;
+    void (async () => {
+      for (const mistake of loadMistakes().map((item) => ensureMistakeTags(item))) {
+        if (
+          mistake.tagsSource === "topic" &&
+          !tagAttemptedRef.current.has(mistake.id) &&
+          !taggingRef.current.has(mistake.id)
+        ) {
+          await runMistakeTagging(mistake.id, false);
+        }
+      }
+    })();
+    // Only scan when AI availability changes; new mistakes trigger tagging directly.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aiReady]);
 
   useEffect(() => {
     if (!menu) return;
@@ -142,13 +191,15 @@ export default function App() {
   }
 
   function commitBanks(nextBanks: Bank[]): void {
-    setBanks(nextBanks);
-    saveBanks(nextBanks);
+    const identified = ensureBankQuestionIds(nextBanks);
+    setBanks(identified);
+    saveBanks(identified);
   }
 
   function commitMistakes(nextMistakes: Mistake[]): void {
-    setMistakes(nextMistakes);
-    saveMistakes(nextMistakes);
+    const identified = ensureMistakeIdentities(nextMistakes).map((mistake) => ensureMistakeTags(mistake));
+    setMistakes(identified);
+    saveMistakes(identified);
   }
 
   function commitProgress(nextProgress: Progress | null): void {
@@ -199,7 +250,7 @@ export default function App() {
     const next: QuizState = {
       bankId: bank.id,
       name: bank.name,
-      list: bank.questions.slice(),
+      list: bank.questions.map(ensureQuestionId),
       idx: stored.idx || 0,
       correct: stored.correct || 0,
       wrong: stored.wrong || 0,
@@ -277,17 +328,51 @@ export default function App() {
     persistQuiz({ ...quiz, added: true });
   }
 
-  function handleAddWrong(): void {
-    if (!quiz) return;
-    const question = quiz.list[quiz.idx];
+  async function addQuestionToMistakes(
+    question: Question,
+    bankName: string,
+    picked: string | null = null
+  ): Promise<void> {
     const all = loadMistakes();
     const subjectList = loadSubjects();
-    const mistake = createMistake(question, quiz.name, all, subjectList);
-    commitMistakes([...all, mistake]);
-    persistQuiz({ ...quiz, added: true });
-    showToast("已加入错题本");
+    const identifiedQuestion = ensureQuestionId(question);
+    const wasMastered = all.some(
+      (item) =>
+        (item.questionId || item.id) === identifiedQuestion.id &&
+        !!item.mastered
+    );
+    const result = addOrRelearnMistake(identifiedQuestion, bankName, all, subjectList);
+    commitMistakes(result.mistakes);
+    try {
+      await resetPracticeSource(
+        result.mistake.id,
+        result.mistake.questionId || result.mistake.id,
+        uid(),
+        wasMastered
+      );
+    } catch {
+      showToast("错题已加入，但掌握分重置失败，请刷新后重试");
+      return;
+    }
+    showToast(result.resetExisting ? "已按原题目 ID 重新加入，掌握分清零" : "已加入错题本");
+    if (result.mistake.tagsSource === "topic") {
+      void runMistakeTagging(result.mistake.id, false);
+    }
     if (aiReady && aiSettings.autoAnalyzeMistakes) {
-      void runMistakeAnalysis(mistake.id, quiz.picked, false);
+      void runMistakeAnalysis(result.mistake.id, picked, false);
+    }
+  }
+
+  async function handleAddWrong(): Promise<void> {
+    if (!quiz || quiz.added || addingWrongRef.current) return;
+    addingWrongRef.current = true;
+    try {
+      const question = quiz.list[quiz.idx];
+      const current = { ...quiz, added: true };
+      persistQuiz(current);
+      await addQuestionToMistakes(question, quiz.name, quiz.picked);
+    } finally {
+      addingWrongRef.current = false;
     }
   }
 
@@ -490,18 +575,6 @@ export default function App() {
     if (result.warning) showToast(result.warning);
   }
 
-  function handleAIPracticeGenerated(result: AIQuestionResult): void {
-    setQuiz(null);
-    clearAIHint();
-    setAIGenerateOpen(false);
-    setTextImportOpen(false);
-    setEditingMistakeId(null);
-    setMenu(null);
-    setImportDraft({ questions: result.questions, title: result.title || "错题针对练习" });
-    setTab("home");
-    if (result.warning) showToast(result.warning);
-  }
-
   async function runMistakeAnalysis(id: string, picked?: string | null, manual = false): Promise<void> {
     if (!aiReady || analyzingRef.current.has(id)) return;
     const current = loadMistakes().find((item) => item.id === id);
@@ -528,6 +601,37 @@ export default function App() {
 
   function handleAnalyzeMistake(id: string): void {
     void runMistakeAnalysis(id, undefined, true);
+  }
+
+  async function runMistakeTagging(id: string, manual = false): Promise<void> {
+    if (!aiReady || taggingRef.current.has(id)) return;
+    const current = loadMistakes().find((item) => item.id === id);
+    if (!current) return;
+    taggingRef.current.add(id);
+    setTaggingMistakeIds(new Set(taggingRef.current));
+    try {
+      const tags = await classifyMistakeTags(aiSettings, ensureMistakeTags(current));
+      const latest = loadMistakes();
+      const index = latest.findIndex((item) => item.id === id);
+      if (index >= 0) {
+        const next = latest.slice();
+        next[index] = replaceMistakeTags(ensureMistakeTags(next[index]), tags, "ai");
+        commitMistakes(next);
+        tagAttemptedRef.current.add(id);
+        if (manual) showToast("AI 分类标签已更新");
+      }
+    } catch (error) {
+      tagAttemptedRef.current.add(id);
+      if (manual) showToast("AI 标签识别失败：" + getAIErrorMessage(error));
+    } finally {
+      taggingRef.current.delete(id);
+      setTaggingMistakeIds(new Set(taggingRef.current));
+    }
+  }
+
+  function handleTagMistake(id: string): void {
+    tagAttemptedRef.current.delete(id);
+    void runMistakeTagging(id, true);
   }
 
   function handleRequestHint(): void {
@@ -609,6 +713,7 @@ export default function App() {
   function handleDeleteMistake(id: string): void {
     if (!window.confirm("删除这道错题？")) return;
     commitMistakes(loadMistakes().filter((item) => item.id !== id));
+    void markPracticeSourcesDeleted([id]);
   }
 
   function handleClearMistakes(): void {
@@ -619,18 +724,23 @@ export default function App() {
     }
     if (window.confirm(`确定清空全部 ${all.length} 道错题？此操作不可恢复。`)) {
       commitMistakes([]);
+      void markPracticeSourcesDeleted(all.map((item) => item.id));
       showToast("已清空");
     }
   }
 
-  function handleSaveMistake(stem: string, note: string): void {
+  function handleSaveMistake(stem: string, note: string, tags: string[]): void {
     if (!editingMistakeId) return;
     const all = loadMistakes();
     const index = all.findIndex((item) => item.id === editingMistakeId);
     if (index >= 0) {
       const next = all.slice();
+      const current = ensureMistakeTags(next[index]);
+      const tagsChanged =
+        current.tags.length !== tags.length ||
+        current.tags.some((tag, tagIndex) => tag !== tags[tagIndex]);
       next[index] = {
-        ...next[index],
+        ...(tagsChanged ? replaceMistakeTags(current, tags, "manual") : current),
         ocrText: stem,
         note,
         updatedAt: Date.now()
@@ -641,6 +751,40 @@ export default function App() {
     setEditingMistakeId(null);
   }
 
+  function openPracticeWithSources(ids: string[]): void {
+    setPracticeSelectedIds(ids);
+    setEditingMistakeId(null);
+    setQuiz(null);
+    setTab("practice");
+  }
+
+  function syncPracticeScoreProjection(
+    scores: Array<{ id: string; score: number; cycle: number; mastered: boolean }>
+  ): void {
+    const byId = new Map(scores.map((score) => [score.id, score]));
+    const all = loadMistakes();
+    let changed = false;
+    const next = all.map((mistake) => {
+      const score = byId.get(mistake.id);
+      if (
+        !score ||
+        (mistake.practiceScore === score.score &&
+          mistake.practiceCycle === score.cycle &&
+          mistake.mastered === score.mastered)
+      ) {
+        return mistake;
+      }
+      changed = true;
+      return {
+        ...mistake,
+        practiceScore: score.score,
+        practiceCycle: score.cycle,
+        mastered: score.mastered
+      };
+    });
+    if (changed) commitMistakes(next);
+  }
+
   function exportForApp(): void {
     const all = loadMistakes();
     if (!all.length) {
@@ -649,6 +793,7 @@ export default function App() {
     }
     const output = all.map((mistake) => ({
       id: mistake.id,
+      questionId: mistake.questionId || mistake.id,
       images: mistake.images || [],
       ocrText: mistake.ocrText || "",
       subject: mistake.subject || "未分类",
@@ -664,7 +809,9 @@ export default function App() {
       examDate: mistake.examDate || null,
       note: mistake.note || "",
       code: mistake.code || "",
-      updatedAt: mistake.updatedAt || mistake.createdAt || Date.now()
+      updatedAt: mistake.updatedAt || mistake.createdAt || Date.now(),
+      practiceScore: mistake.practiceScore || 0,
+      practiceCycle: mistake.practiceCycle || 1
     }));
     const date = new Date();
     const stamp =
@@ -746,12 +893,26 @@ export default function App() {
         aiReady={aiReady}
         aiSettings={aiSettings}
         analyzingMistakeIds={analyzingMistakeIds}
+        taggingMistakeIds={taggingMistakeIds}
         onEdit={handleEditMistake}
         onDelete={handleDeleteMistake}
         onClear={handleClearMistakes}
         onExport={exportForApp}
         onAnalyzeMistake={handleAnalyzeMistake}
-        onAIPracticeGenerated={handleAIPracticeGenerated}
+        onTagMistake={handleTagMistake}
+        onPracticeSelected={openPracticeWithSources}
+      />
+    );
+  } else if (tab === "practice") {
+    page = (
+      <MistakePracticeView
+        mistakes={mistakes}
+        aiReady={aiReady}
+        aiSettings={aiSettings}
+        initialSelectedIds={practiceSelectedIds}
+        onOpenAISettings={() => setTab("ai")}
+        onSyncMistakes={syncPracticeScoreProjection}
+        onAddWrong={(question, title) => addQuestionToMistakes(question, title)}
       />
     );
   } else if (tab === "format") {
